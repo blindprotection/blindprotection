@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  schedule:
+    # Ogni lunedì: nuove vulnerabilità possono comparire anche senza modifiche al codice.
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  rust:
+    name: Test e clippy
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Dipendenze di sistema per Tauri
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Toolchain Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Formattazione
+        run: cargo fmt --all --check
+
+      - name: bp-core senza rete né Tauri (CLAUDE.md, regola 5)
+        run: |
+          vietati='^(tauri|tauri-.*|reqwest|hyper|hyper-.*|ureq|curl|curl-sys|isahc|surf|tokio|async-std|openssl|openssl-sys|native-tls|rustls|socket2|mio)$'
+          trovati=$(cargo tree -p bp-core -e normal,build --target all --prefix none --format '{p}' | awk '{print $1}' | grep -E "$vietati" || true)
+          if [ -n "$trovati" ]; then
+            echo "bp-core dipende da crate vietati:"; echo "$trovati"; exit 1
+          fi
+
+      - name: Test di bp-core
+        run: cargo test -p bp-core --all-targets
+
+      - name: Test del workspace
+        run: cargo test --workspace --all-targets
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  ui:
+    name: Interfaccia (TypeScript)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+          cache: npm
+      - run: npm ci
+      - run: npm run build -w ui
+      - name: Vulnerabilità npm
+        run: npm audit --audit-level=high
+
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Installa cargo-audit
+        run: cargo install --locked cargo-audit
+      - name: Controllo vulnerabilità (RustSec)
+        run: cargo audit --deny warnings
+
+  deny:
+    name: cargo deny
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
+          arguments: --all-features

@@ -1,0 +1,12 @@
+{
+  "name": "blind-protection",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "workspaces": ["ui"],
+  "scripts": {
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0"
+  }
+}

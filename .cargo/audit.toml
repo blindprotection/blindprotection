@@ -1,0 +1,8 @@
+# Configurazione di cargo-audit. Ogni eccezione va motivata e rivista a ogni aggiornamento.
+[advisories]
+ignore = [
+    # chrono "unmaintained": compare in Cargo.lock solo come dipendenza opzionale di
+    # serde_with (via Tauri) e non viene compilato (`cargo tree -i chrono` è vuoto).
+    # Nessuna vulnerabilità nota. Rivedere quando Tauri aggiorna serde_with.
+    "RUSTSEC-2026-0543",
+]
