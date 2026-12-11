@@ -327,6 +327,39 @@ mod tests {
         assert_eq!(p.to_bytes(), b);
     }
 
+    #[test]
+    fn slot_di_recupero_byte_riservati_e_zeri_finali() {
+        // Un byte alla volta, in ogni posizione in cui deve valere 0: i riservati 1..4 e
+        // gli zeri finali 116..128. Anche in ogni slot (1, 2, 3) che può ospitarlo.
+        let mut raw = [0u8; SLOT_LEN];
+        raw[0] = SLOT_RECOVERY;
+        raw[4..RECOVERY_SLOT_USED].fill(0xAB);
+        for indice in 1..4 {
+            let mut h = esempio();
+            h.slots[indice] = Slot::Recovery(Box::new(raw));
+            let valido = h.to_bytes();
+            assert_eq!(Header::parse(&valido), Ok(h.clone()));
+            let inizio = SLOTS_OFFSET + indice * SLOT_LEN;
+            let posizioni = (1..4).chain(RECOVERY_SLOT_USED..SLOT_LEN);
+            for pos in posizioni {
+                for valore in [0x01, 0x80, 0xFF] {
+                    let mut b = valido;
+                    b[inizio + pos] = valore;
+                    assert_eq!(
+                        Header::parse(&b),
+                        Err(VaultError::InvalidHeader),
+                        "slot {indice}, byte {pos} = {valore:#x}"
+                    );
+                }
+            }
+            // I byte usati (4..116) possono valere qualsiasi cosa.
+            let mut b = valido;
+            b[inizio + 4] = 0;
+            b[inizio + RECOVERY_SLOT_USED - 1] = 0xFF;
+            assert!(Header::parse(&b).is_ok());
+        }
+    }
+
     fn con_byte(offset: usize, valore: u8) -> Vec<u8> {
         let mut b = esempio().to_bytes().to_vec();
         b[offset] = valore;

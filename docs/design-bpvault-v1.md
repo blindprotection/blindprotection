@@ -211,7 +211,7 @@ Se in futuro vorrai una "rotazione completa", che ricifra anche gli allegati, po
 ### 7.4 Salvataggio atomico con gli allegati
 
 - **Aggiunta** (`add_attachment`): si scrive `allegati/<id>.tmp`, si impostano le date costanti, poi `fsync`, `rename` in `<id>.bpatt` e `fsync` della cartella. Poi si salva `vault` con l'indice aggiornato (§8). L'operazione è definitiva quando la funzione ritorna.
-- **Rimozione** (`remove_attachment`): l'allegato esce dall'indice e finisce tra i "rimossi", con la generazione corrente; poi si salva `vault`. **Il file resta su disco per altri 3 salvataggi**, perché le 3 copie `vault.bakN` lo citano ancora. Viene eliminato dal salvataggio successivo a quello.
+- **Rimozione** (`remove_attachment`): l'allegato esce dall'indice e finisce tra i "rimossi", con la generazione `R` del salvataggio che lo rimuove; poi si salva `vault`. **Il file resta su disco finché una copia `vault.bakN` lo cita.** Viene eliminato dal **3° salvataggio dopo quello della rimozione**, cioè dal primo salvataggio con generazione `≥ R + 3`: a quel punto `bak3` è proprio la versione `R`, che non lo cita più, e la versione `R − 1`, l'ultima che lo citava, è appena uscita dalle copie. Esempio: rimosso al salvataggio con generazione 3, il file c'è ancora dopo i salvataggi 4 e 5 e sparisce con il 6. Un `save` senza modifiche non scrive (§8) e quindi non conta. L'eliminazione avviene solo se il salvataggio è confermato su disco (§8, passo 8); altrimenti si rimanda al salvataggio successivo.
 - **Interruzione a metà** (crash o batteria scarica):
 
 | Momento dell'interruzione | Cosa resta | Cosa succede all'apertura successiva |
@@ -249,7 +249,9 @@ Su questi file system chi ha accesso al disco vede quindi quando è stato aggiun
 
 **Data di accesso su Linux e Android.** Dopo la scrittura la data di accesso è costante, ma ogni lettura la può aggiornare. Con l'opzione `relatime`, predefinita su Linux e Android, il sistema la aggiorna alla prima lettura dopo una modifica e poi al massimo una volta al giorno. Chi ha accesso al disco può quindi capire **quando un documento è stato aperto** l'ultima volta, almeno al giorno. Su macOS (APFS) e su Windows la data di accesso di norma non si aggiorna in lettura. Aprire i file con `O_NOATIME` eviterebbe l'aggiornamento su Linux, ma richiede codice specifico per piattaforma (e funziona solo se il processo è proprietario del file): lo valuteremo con l'app Android.
 
-**Padding degli allegati: Padmé.** Arrotondare a 4 KiB non basta per i documenti. Un PDF standard (per esempio le condizioni di polizza di una certa compagnia) ha una dimensione esatta riconoscibile, e con precisione di 4 KiB si potrebbe indovinare di quale documento si tratta. Padmé è un arrotondamento pubblicato (Nikitin et al., PURBs, 2019) che spreca al massimo circa il 12 % e lascia trapelare pochissimo della dimensione reale. È solo aritmetica sulla lunghezza, non una primitiva crittografica. Minimo 4 KiB.
+**Padding degli allegati: Padmé.** Arrotondare a 4 KiB non basta per i documenti. Un PDF standard (per esempio le condizioni di polizza di una certa compagnia) ha una dimensione esatta riconoscibile, e con precisione di 4 KiB si potrebbe indovinare di quale documento si tratta. Padmé è un arrotondamento pubblicato (Nikitin et al., PURBs, 2019) che spreca al massimo circa il 12 % e lascia trapelare pochissimo della dimensione reale. È solo aritmetica sulla lunghezza, non una primitiva crittografica.
+
+Padmé si applica a `n + 8`, cioè ai dati più il campo `u64 lunghezza reale` che li precede (§7.2), e il risultato ha un **minimo di 4096 byte**: lunghezza del testo in chiaro = `max(Padmé(n + 8), 4096)`. Per `L ≥ 2`, con `E = ⌊log2 L⌋` e `S = ⌊log2 E⌋ + 1`, `Padmé(L)` arrotonda `L` per eccesso al multiplo di `2^(E − S)`. Esempi: 0 byte di dati → 4096; 4088 → 4096; 4089 → 4352. All'apertura si accetta solo una lunghezza che questa formula può produrre, e il padding deve essere fatto solo di zeri: altrimenti `AttachmentCorrupted`.
 
 ## 8. Salvataggio atomico del file `vault`
 
@@ -319,10 +321,12 @@ impl UnlockedVault {
     pub fn add_attachment(&mut self, data: SecretBytes)
         -> Result<(AttachmentId, SaveOutcome), VaultError>;
     pub fn read_attachment(&self, id: AttachmentId) -> Result<SecretBytes, VaultError>;
-    /// Toglie l'allegato dall'indice e salva. Il file sparisce dopo 3 salvataggi.
+    /// Toglie l'allegato dall'indice e salva. Il file sparisce al 3° salvataggio
+    /// successivo (§7.4).
     pub fn remove_attachment(&mut self, id: AttachmentId) -> Result<SaveOutcome, VaultError>;
-    /// Numero di file in allegati/ che l'indice non cita (§7.4). Si eliminano solo
-    /// con conferma dell'utente (API della fase 1).
+    /// Numero di file `.bpatt` in allegati/ che l'indice non cita (§7.4): né tra gli
+    /// allegati né tra i rimossi in attesa di eliminazione, che non sono orfani.
+    /// Si eliminano solo con conferma dell'utente (API della fase 1).
     pub fn orphan_count(&self) -> Result<usize, VaultError>;
 
     /// Con `Ok` vale la nuova password, con un errore la vecchia; con `ReopenRequired`
@@ -351,7 +355,8 @@ pub enum VaultError {
     InvalidHeader,              // flag, slot, limiti, lunghezza del file: tutto ciò che si
                                 // controlla prima di verificare la password
     WrongPasswordOrTampered,    // tag dello slot non valido: indistinguibili per costruzione
-    Corrupted,                  // DEK giusta ma contenuto non autentico o troncato
+    Corrupted,                  // DEK giusta ma contenuto non valido: tag, campi, lunghezze,
+                                // padding non fatto di zeri (§6)
     ModifiedOnDisk,
     AlreadyOpen,                // .lock tenuto da un'altra istanza
     WeakParams,                 // parametri di Argon2id fuori dai limiti (§4)
@@ -359,7 +364,7 @@ pub enum VaultError {
     UnsupportedSlot,            // change_password con uno slot che questa versione non sa aggiornare
     AttachmentNotFound,         // id assente dall'indice
     AttachmentMissing,          // nell'indice ma il file non c'è
-    AttachmentCorrupted,
+    AttachmentCorrupted,        // intestazione, tag, lunghezza non Padmé o padding ≠ 0
     ReopenRequired,             // esito di un salvataggio sconosciuto: chiudere e riaprire (§8)
     TooLarge,                   // allegato > 64 MiB o vault > 64 MiB
     Rng,
@@ -404,7 +409,7 @@ Limiti, da dire apertamente:
 - File troncato a ogni lunghezza tra 0 e 572 e a campione oltre → `NotAVault` sotto gli 8 byte, poi `InvalidHeader`, con la password giusta e con quella sbagliata. Byte aggiunti in coda → `InvalidHeader`.
 - Versione 2, flag ≠ 0, m_cost oltre 256 MiB → errore immediato, senza eseguire Argon2.
 - Memoria per Argon2 non disponibile (errore simulato) → `OutOfMemory`, in apertura e in `change_password`.
-- Slot: slot 0 non di tipo password, slot vuoto con byte ≠ 0, tipo sconosciuto, byte riservati ≠ 0 → `InvalidHeader`.
+- Slot: slot 0 non di tipo password, slot vuoto con byte ≠ 0, tipo sconosciuto, byte riservati ≠ 0 → `InvalidHeader`. Anche per lo slot di recupero (tipo 2): ciascuno dei byte riservati 1–3 e degli zeri finali ≠ 0 → `InvalidHeader`.
 - Slot di tipo 2 presente (costruito nel test): l'apertura e `save` funzionano e lo slot resta identico byte per byte; `change_password` restituisce `UnsupportedSlot` e lascia tutto invariato.
 - `change_password`: la vecchia password non apre più; la DEK è cambiata (la vecchia `bak1` non si apre con la nuova password); gli allegati si leggono ancora e i loro file non sono cambiati.
 - Due `save` consecutivi producono nonce diversi e la generazione aumenta.
@@ -418,7 +423,7 @@ Limiti, da dire apertamente:
 
 - Andata e ritorno a 0 byte, 1 byte, ai confini di Padmé e a 64 MiB; 64 MiB + 1 → `TooLarge`.
 - File allegato alterato o troncato → `AttachmentCorrupted`. Due allegati scambiati di nome → errore. File di un'altra cassaforte (vault_id diverso) → errore. File mancante → `AttachmentMissing`.
-- La rimozione lascia il file per 3 salvataggi, poi lo elimina; ogni `bakN` aperta trova tutti i suoi allegati.
+- La rimozione lascia il file finché una copia lo cita e lo elimina al 3° salvataggio successivo; ogni `bakN` aperta trova tutti i suoi allegati. `orphan_count` non conta i rimossi in attesa. `remove_attachment` con il file cambiato da un altro programma → `ModifiedOnDisk`, e l'allegato resta nell'indice.
 - Crash simulato tra `rename` e salvataggio di `vault`: l'orfano resta, `orphan_count` = 1, nessuna cancellazione automatica.
 
 **Vettori di test fissi**: una cassaforte v1 completa (con un allegato), salvata nel repository, per accorgersi di qualunque cambiamento involontario del formato.
@@ -437,7 +442,7 @@ Nei test Argon2 usa parametri bassi, possibili solo con `#[cfg(test)]`. Per le c
 | `payload` | byte arbitrari come testo in chiaro del contenuto | nessun panic; se il parsing riesce, riserializzare dà esattamente gli stessi byte |
 | `bpatt` (passo B) | byte arbitrari come file allegato | nessun panic; stessa verifica di andata e ritorno sull'intestazione |
 
-Tutti i target girano con `-rss_limit_mb=512`, così anche un'allocazione eccessiva conta come errore. Il corpus iniziale si genera dai file validi dei test.
+Tutti i target girano con `-rss_limit_mb=512`, così anche un'allocazione eccessiva conta come errore, e con un `-max_len` esplicito: 8 192 byte per `header`, 65 536 per `payload`, 135 168 per `bpatt`. Senza, libFuzzer userebbe la lunghezza del seme più grande e non proverebbe mai contenuti più lunghi. Il corpus iniziale si genera dai file validi dei test.
 
 **Criterio per il Gate A:** in locale, ogni target gira **almeno un'ora senza errori**. In CI ogni push esegue 60 secondi per target, come controllo veloce.
 
@@ -469,7 +474,8 @@ Revisione 2:
   - la password non entra mai nello stato di React (`useState`, context, store). Si legge dal campo con un `ref` al momento dell'invio e si passa direttamente al comando Tauri.
 - **Copie dopo `change_password`.** Le copie `bakN` restano apribili con la vecchia password finché non vengono eliminate (§7.5).
 - **Fase 4.** Rimuovere uno slot di recupero non toglie a chi ha la chiave privata l'accesso alle copie vecchie del file.
-- **Metadati del file system.** Il nome della cartella e le date dei file restano visibili.
+- **Metadati del file system.** Il nome della cartella e le date dei file restano visibili; su Linux e Android anche quando un allegato è stato aperto (§7.6).
+- **La chiave monouso di Poly1305 non viene azzerata.** XChaCha20-Poly1305 ricava da ogni coppia (chiave, nonce) una chiave monouso per il tag, presa dal primo blocco del flusso ChaCha20. `chacha20poly1305` 0.11.0 azzera la copia temporanea di questa chiave, ma non lo stato di `Poly1305` che la contiene: la sua feature `zeroize` non attiva quella di `poly1305` 0.9.1, che pure esiste (è una feature implicita). Lo stato vive sullo stack per la durata di una cifratura o decifratura e poi resta lì finché altre chiamate non lo sovrascrivono. **Rischio reale:** chi riesce a leggere quella memoria (dump di un crash, swap, accesso al processo) ottiene la chiave monouso dell'ultimo file cifrato o decifrato. Non ottiene la DEK né la chiave dell'allegato, e non può decifrare nulla: ChaCha20 non lascia risalire alla chiave dal flusso. Può però calcolare un tag valido per una versione **modificata di quel solo file, con lo stesso nonce**, e quindi cambiare alla cieca bit del testo in chiaro senza che l'apertura se ne accorga. Gli servono anche l'accesso in scrittura al disco e la conoscenza della posizione dei dati da cambiare. Chi legge la memoria mentre la cassaforte è aperta trova comunque la DEK, che è molto peggio; e chi scrive sul disco può già rimettere una versione vecchia e valida (rollback, sopra). Il rischio in più è quindi piccolo. Si può eliminare senza nuove crate, dichiarando `poly1305` (già presente nell'albero delle dipendenze) con la feature `zeroize`: serve l'approvazione della modifica al `Cargo.toml` (regola 2).
 
 ---
 

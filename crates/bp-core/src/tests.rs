@@ -1716,3 +1716,21 @@ fn allegati_devono_essere_file_regolari_in_una_cartella_vera() {
         "scritto nella cartella collegata"
     );
 }
+
+#[test]
+fn remove_attachment_con_modifica_esterna_non_cambia_nulla() {
+    let t = Tmp::new();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
+    let a = aggiungi(&mut v, dati(300, 1));
+    modifica_e_salva(&mut v);
+    // Un altro programma rimette la copia precedente.
+    rimetti_la_copia(&t.vault());
+    let prima = istantanea(&t.vault());
+    assert_eq!(v.remove_attachment(a), Err(VaultError::ModifiedOnDisk));
+    // Su disco non è cambiato nulla, nemmeno le copie; in memoria l'allegato c'è ancora.
+    assert_eq!(istantanea(&t.vault()), prima);
+    assert_eq!(v.attachments().len(), 1);
+    assert!(v.tombstones_for_tests().is_empty());
+    assert_eq!(v.read_attachment(a).unwrap().expose(), &dati(300, 1)[..]);
+    assert!(bpatt(&t.vault(), a).exists());
+}

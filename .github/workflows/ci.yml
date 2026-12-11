@@ -94,10 +94,17 @@ jobs:
       - name: Esegui i target
         working-directory: fuzz
         run: |
-          for target in $(cargo +nightly fuzz list); do
+          # -max_len esplicito, come in gate-a.sh (design §10.1).
+          for target in header payload bpatt; do
+            case "$target" in
+              header) max_len=8192 ;;
+              payload) max_len=65536 ;;
+              bpatt) max_len=135168 ;;
+            esac
             mkdir -p "corpus/$target"
             cp seeds/"$target"/* "corpus/$target/" 2>/dev/null || true
-            cargo +nightly fuzz run "$target" "corpus/$target" -- -rss_limit_mb=512 -max_total_time=60
+            cargo +nightly fuzz run "$target" "corpus/$target" -- -rss_limit_mb=512 \
+              -max_len="$max_len" -max_total_time=60
           done
 
   audit:
