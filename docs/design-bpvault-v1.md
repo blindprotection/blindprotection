@@ -1,158 +1,376 @@
-# Proposta di design: formato `.bpvault` v1 e API di `bp-core`
+# Design: formato `.bpvault` v1 e API di `bp-core`
 
-Stato: **PROPOSTA, in attesa di approvazione.** Nessun codice è ancora stato scritto.
+Stato: **APPROVATO** (revisione 2, 11 dicembre 2026). Specifica di riferimento per l'implementazione. Le decisioni prese sono raccolte nel §11, la storia delle revisioni nell'appendice A.
+
+**Regola del piano:** qualunque modifica al formato su disco richiede un nuovo numero di versione e una migrazione testata.
+
+---
 
 ## 1. Chiavi
 
 ```text
-password ──NFC──► byte UTF-8 ──Argon2id(salt, m, t, p)──► KEK (32 byte, chiave di sblocco)
-                                                            │
-DEK (32 byte casuali, chiave dati, da getrandom) ◄──XChaCha20-Poly1305(KEK)── DEK cifrata nell'intestazione
+                          ┌─ slot 0, password:  password ─NFC─► Argon2id ─► KEK ─► XChaCha20-Poly1305(DEK)
+DEK (32 byte casuali) ────┤
+ = chiave dati            └─ slot 2, recupero (fase 4): sealed box verso la chiave pubblica di recupero
  │
- └──XChaCha20-Poly1305(DEK)──► contenuto cifrato
+ ├─► XChaCha20-Poly1305 ─► indice + record (file principale)
+ └─► nell'indice, cifrate con la DEK: una chiave casuale per ogni allegato ─► XChaCha20-Poly1305 ─► file allegato
 ```
 
-- **KEK** (chiave di sblocco): esiste solo durante `create`, `unlock` e `change_password`, poi viene azzerata.
-- **DEK** (chiave dati): resta in memoria finché la cassaforte è aperta, in un tipo `ZeroizeOnDrop`.
-- Argon2id versione 0x13, uscita di 32 byte. Parametri predefiniti: m = 64 MiB, t = 3, p = 1.
+- **DEK** (chiave dati): cifra il file principale. Cambia a ogni `change_password`. In memoria sta in un tipo `ZeroizeOnDrop`.
+- **KEK** (chiave di sblocco): ricavata dalla password con Argon2id v0x13, 32 byte. Esiste solo il tempo necessario ad aprire lo slot, poi viene azzerata.
+- **Chiave di allegato**: 32 byte casuali per ogni allegato, conservati solo nell'indice cifrato (§7.3).
 
-## 2. Layout del file (little-endian, intestazione fissa di 144 byte)
+## 2. La cassaforte su disco
+
+La cassaforte è una **cartella**. È la conseguenza della scelta sugli allegati (§7).
+
+```text
+Famiglia.bpvault/            permessi 0700 (Unix)
+├── vault                    intestazione + contenuto cifrato (indice allegati e record)
+├── vault.bak1 … vault.bak3  le ultime 3 versioni di "vault"
+├── allegati/
+│   └── 9f3c…e1.bpatt        un file per allegato, nome casuale (16 byte in esadecimale)
+└── .lock                    tenuto bloccato (File::lock) finché la cassaforte è aperta
+```
+
+Copiare la cartella significa fare una copia completa. Su macOS si può registrare `.bpvault` come "pacchetto", così il Finder la mostra come un unico file: è un dettaglio della fase 1.
+
+## 3. Intestazione del file `vault` con la tabella degli slot
+
+Tutti i numeri sono little-endian. L'intestazione ha dimensione fissa.
 
 | Offset | Byte | Campo | Note |
 | ---: | ---: | --- | --- |
 | 0 | 8 | magic | `"BPVAULT\0"` |
 | 8 | 2 | versione | `1` |
 | 10 | 2 | flag | `0`; qualunque altro valore viene rifiutato |
-| 12 | 4 | argon2 m_cost (KiB) | accettato tra 19 456 (19 MiB) e 1 048 576 (1 GiB) |
-| 16 | 4 | argon2 t_cost | accettato tra 2 e 10 |
-| 20 | 4 | argon2 p_cost | accettato tra 1 e 4 |
-| 24 | 16 | salt | casuale, nuovo a ogni `create` e `change_password` |
-| 40 | 24 | nonce_chiave | casuale, nuovo a ogni nuova cifratura della DEK |
-| 64 | 48 | DEK cifrata | 32 byte di chiave + 16 byte di tag Poly1305 |
-| 112 | 24 | nonce_contenuto | casuale, **nuovo a ogni `save`** |
-| 136 | 8 | lunghezza contenuto cifrato | deve coincidere con la dimensione del file − 144 |
-| 144 | n | contenuto cifrato | testo in chiaro con padding + 16 byte di tag |
+| 12 | 16 | vault_id | casuale, fissato alla creazione e mai cambiato; lega gli allegati alla cassaforte |
+| 28 | 128 | slot 0 | deve essere di tipo **password** |
+| 156 | 128 | slot 1 | vuoto o di recupero |
+| 284 | 128 | slot 2 | vuoto o di recupero |
+| 412 | 128 | slot 3 | vuoto o di recupero |
+| 540 | 24 | nonce_contenuto | casuale, nuovo a ogni `save` |
+| 564 | 8 | lunghezza del contenuto cifrato | deve coincidere con la dimensione del file − 572 |
+| 572 | n | contenuto cifrato | §6 |
 
-Algoritmi fissati dalla versione: nell'intestazione non c'è nessun campo "algoritmo". Per cambiare algoritmo serve la v2, con una migrazione testata (regola del piano).
+**Dimensione: 572 byte**, cioè 12 di parte fissa, 16 di vault_id, 512 di slot e 32 tra nonce e lunghezza. Su un file che con il padding pesa almeno 4 KiB è trascurabile.
 
-**Il piano parla di "un nonce di 24 byte"**: ne servono due, uno per la DEK e uno per il contenuto, perché sono due cifrature diverse.
+**Perché 4 slot.** Uno per la password, uno per il recupero Shamir, due liberi: per esempio un secondo gruppo di persone fidate, oppure la chiave di un dispositivo per la sincronizzazione della fase 5. Per averne di più servirà la v2.
 
-### Autenticazione dell'intestazione
+**Perché 128 byte per slot.** È la misura più piccola, arrotondata, che contiene entrambi i tipi previsti (100 e 112 byte) con un po' di margine. Uno slot di dimensione fissa rende semplice e sicuro il parsing.
 
-- La DEK cifrata usa come dati associati (AAD) i byte `0..64`: magic, versione, flag, parametri, salt, nonce_chiave.
-- Il contenuto usa come AAD **tutta l'intestazione**, byte `0..144`.
+## 4. Gli slot
 
-Qualsiasi byte modificato, nell'intestazione o nel contenuto, fa fallire almeno un tag. Siccome ogni `save` ricifra comunque il contenuto con un nonce nuovo, autenticare tutta l'intestazione non costa nulla.
+Ogni slot comincia con 4 byte: `tipo` (u8) più 3 byte riservati, che devono valere 0. I byte non usati dal tipo valgono 0.
 
-### Testo in chiaro con padding
+| Tipo | Nome | Disponibile | Contenuto |
+| ---: | --- | --- | --- |
+| 0 | vuoto | ora | tutti i 128 byte a zero |
+| 1 | password | ora | Argon2id + XChaCha20-Poly1305 |
+| 2 | recupero | fase 4 | chiave pubblica + sealed box |
+| altri | — | — | file rifiutato (`InvalidHeader`) |
+
+### Slot password (tipo 1)
+
+| Offset nello slot | Byte | Campo |
+| ---: | ---: | --- |
+| 0 | 4 | tipo = 1, riservati = 0 |
+| 4 | 4 | m_cost in KiB, accettato tra 19 456 e 1 048 576 |
+| 8 | 4 | t_cost, accettato tra 2 e 10 |
+| 12 | 4 | p_cost, accettato tra 1 e 4 |
+| 16 | 16 | salt |
+| 32 | 24 | nonce |
+| 56 | 48 | DEK cifrata (32 byte) + tag (16 byte) |
+| 104 | 24 | zeri |
+
+Dati associati (AAD) della DEK cifrata: i byte `0..28` dell'intestazione (magic, versione, flag, vault_id), poi l'indice dello slot (1 byte), poi i byte `0..56` dello slot. In v1 c'è **esattamente uno** slot password, sempre lo slot 0: così all'apertura Argon2 gira una volta sola.
+
+### Slot di recupero (tipo 2), riservato per la fase 4
+
+**Il punto chiave.** Hai chiesto che `change_password` ricifri la nuova DEK in tutti gli slot attivi. Per lo slot di recupero questo è possibile **solo se la chiave di recupero è asimmetrica**. Con una chiave di recupero simmetrica servirebbe la chiave stessa per ricifrare, e ci sono solo due modi per averla:
+
+- **chiederla alle persone fidate a ogni cambio di password**, cosa impraticabile;
+- **conservarla dentro la cassaforte.** In questo caso chi ha una vecchia copia del file e la vecchia password ricava la chiave di recupero, e con quella apre anche tutte le versioni future: verrebbe annullato il senso della nuova DEK a ogni `change_password`.
+
+Con una coppia di chiavi X25519 il problema sparisce:
+
+- nello slot c'è la **chiave pubblica**, che non è segreta, e la DEK sigillata per lei;
+- la **chiave privata** di 32 byte è quella che si divide con Shamir e non viene mai salvata sul dispositivo;
+- `change_password` sigilla la nuova DEK verso la chiave pubblica, senza bisogno della chiave privata e senza coinvolgere nessuno.
+
+| Offset nello slot | Byte | Campo |
+| ---: | ---: | --- |
+| 0 | 4 | tipo = 2, riservati = 0 |
+| 4 | 32 | chiave pubblica X25519 di recupero |
+| 36 | 80 | DEK sigillata: chiave effimera (32) + DEK cifrata (32) + tag (16) |
+| 116 | 12 | zeri |
+
+Lo schema esatto si sceglie nella fase 4, con le sue dipendenze da approvare: il "sealed box" di libsodium (crate `crypto_box`, di RustCrypto) oppure HPKE (RFC 9180). Entrambi producono 80 byte, quindi il layout regge in tutti e due i casi. Lo slot di recupero non ha dati associati propri, ma è comunque autenticato, perché il contenuto usa come AAD tutta l'intestazione (§6).
+
+**Compatibilità.** Una versione dell'app precedente alla fase 4 che trova uno slot di tipo 2:
+
+- apre la cassaforte e salva normalmente, lasciando lo slot intatto;
+- **rifiuta `change_password`** con `UnsupportedSlot`, perché non saprebbe aggiornare lo slot e lascerebbe le persone fidate con un recupero non più valido.
+
+## 5. `change_password`
+
+1. Verifica la password attuale: esegue di nuovo Argon2 e apre lo slot 0. Se fallisce, nulla cambia.
+2. Se esiste uno slot di un tipo che questa versione non sa aggiornare, si ferma con `UnsupportedSlot`.
+3. Genera una nuova DEK, un nuovo salt e un nuovo nonce per lo slot 0, e ricava la nuova KEK dalla nuova password.
+4. Ricifra la nuova DEK in **ogni slot attivo**: lo slot 0 con la nuova KEK, gli slot di recupero (fase 4) con un nuovo sigillo verso la loro chiave pubblica.
+5. Ricifra il contenuto del file principale con la nuova DEK e lo salva in modo atomico (§8).
+6. **I file degli allegati non vengono toccati.** Le loro chiavi stanno nell'indice, che ora è cifrato con la nuova DEK (§7.3).
+
+## 6. Contenuto cifrato del file `vault`
+
+XChaCha20-Poly1305 con chiave = DEK, nonce = `nonce_contenuto` e AAD = **tutti i 572 byte dell'intestazione**.
+
+Testo in chiaro (little-endian):
 
 ```text
-[ lunghezza reale: u64 LE ][ dati ][ zeri fino al multiplo di 4 KiB successivo ]
+u64   L = numero di byte significativi che seguono questo campo (padding escluso)
+u16   versione del contenuto = 1
+u64   generazione: contatore dei salvataggi, +1 a ogni save
+u32   N allegati,  N × { id: 16 byte, chiave: 32 byte, dimensione in chiaro: u64 }   (56 byte l'uno)
+u32   M rimossi,   M × { id: 16 byte, generazione di rimozione: u64 }               (24 byte l'uno)
+u64   R, poi R byte di record: opachi per bp-core, il loro formato lo definisce la fase 1
+zeri  fino al multiplo di 4 KiB successivo
 ```
 
-Il padding nasconde la dimensione esatta del contenuto: chi vede il file capisce solo l'ordine di grandezza. All'apertura si verifica che il padding sia fatto solo di zeri.
+La dimensione del testo in chiaro è quindi `8 + L` arrotondato al multiplo di 4096 successivo, con un minimo di 4096. All'apertura si verifica che la lunghezza sia un multiplo di 4096, che i campi occupino esattamente `L` byte e che il padding sia fatto solo di zeri.
 
-### Controlli prima di eseguire Argon2
+Il parsing è scritto a mano, senza `serde`, con un controllo dei limiti su ogni campo. Qualsiasi incoerenza produce `Corrupted`. La dimensione massima del file `vault` è 64 MiB, ed è molto più del necessario, visto che i documenti stanno altrove.
 
-Magic, versione, flag, limiti dei parametri e lunghezza vengono verificati **prima** di eseguire Argon2. Così un file costruito ad arte (per esempio con m = 4 GiB) non può bloccare l'app. La dimensione massima del file in v1 è 256 MiB.
+## 7. Allegati
 
-## 3. Salvataggio atomico e copie
+### 7.1 Le due strade a confronto
 
-1. Si scrive `nome.bpvault.tmp` nella stessa cartella (`create_new`, permessi 0600 su Unix), poi `fsync`.
-2. Si ruotano le copie: `.bak2 → .bak3`, `.bak1 → .bak2`, poi si copia il file attuale in `.bak1`.
-3. `rename(tmp → nome.bpvault)`, che è atomico, poi `fsync` della cartella.
-4. Un'interruzione in qualsiasi punto lascia sempre un file valido: il vecchio oppure il nuovo.
+Esempio: 40 PDF da 2 MB ciascuno, cioè 80 MB di documenti. I tempi sono ordini di grandezza (cifratura circa 1 GB/s su desktop e 300 MB/s su un telefono medio; scrittura con fsync tra 100 e 300 MB/s).
 
-**Conflitti.** Durante il salvataggio il file è bloccato con `File::lock` (libreria standard di Rust). Prima di sovrascrivere si rilegge `nonce_contenuto` dal disco. Se non coincide con quello letto all'apertura, qualcun altro ha modificato il file e `save` restituisce `ModifiedOnDisk` invece di sovrascrivere.
+| | **A. Tutto nel file unico** | **B. Allegati in file separati** (scelta) |
+| --- | --- | --- |
+| Salvataggio dopo la modifica di una password | ricifra e riscrive 80 MB, più 80 MB per la copia: **da 0,5 a 2 s su un telefono** | riscrive pochi KB: **pochi millisecondi** |
+| Aggiunta di un PDF | riscrive tutto | scrive solo il nuovo file, una volta sola |
+| Apertura | decifra 80 MB e li tiene tutti in RAM | decifra solo l'indice; ogni documento viene decifrato quando lo apri e azzerato quando lo chiudi |
+| Malware sul dispositivo | tutti i documenti in chiaro in memoria finché la cassaforte è aperta | in memoria solo il documento aperto: è la riduzione del danno prevista dal modello delle minacce |
+| Spazio su disco con 3 copie | 4 × 80 MB = **320 MB** | 80 MB + 4 × pochi KB |
+| Salvataggio atomico | banale: un solo `rename` | in due fasi più una pulizia dei file eliminati (§7.4) |
+| Copia manuale | un file | una cartella |
+| Cosa vede chi ha il disco | solo la dimensione totale (arrotondata) | numero di allegati, dimensione approssimativa di ciascuno, data di aggiunta (§7.6) |
+| Sincronizzazione (fase 5) | ogni modifica trasferisce tutto | si trasferiscono solo i file nuovi |
+| Limite pratico | tutto deve stare in RAM; oltre qualche centinaio di MB serve la v2 | 64 MiB per singolo allegato, nessun limite al totale |
 
-## 4. API pubblica
+**Scelta: B.** Con la A il costo di ogni salvataggio cresce con ogni documento aggiunto. Questo rende impraticabile il salvataggio automatico sul telefono e pesa sulla memoria flash. Il prezzo della B è il §7.6: si vede quanti documenti ci sono e quanto pesano, in modo approssimativo, ma non cosa contengono. Lo diremo nell'app.
+
+### 7.2 Formato di un file allegato (`allegati/<id>.bpatt`)
+
+| Offset | Byte | Campo |
+| ---: | ---: | --- |
+| 0 | 8 | magic `"BPATTACH"` |
+| 8 | 2 | versione = 1 |
+| 10 | 2 | flag = 0 |
+| 12 | 16 | vault_id |
+| 28 | 16 | id dell'allegato (coincide con il nome del file) |
+| 44 | 24 | nonce |
+| 68 | 8 | lunghezza del contenuto cifrato |
+| 76 | n | XChaCha20-Poly1305(chiave dell'allegato, nonce, AAD = byte `0..76`) di: `u64 lunghezza reale` + dati + padding |
+
+- **Una sola cifratura per file, senza blocchi.** Con al massimo 64 MiB per allegato, il documento sta in memoria; per mostrarlo serve comunque intero, perché il PDF non deve mai finire in chiaro su disco. Se un giorno serviranno file più grandi, la cifratura a blocchi (STREAM) arriverà come `.bpatt` v2, senza cambiare il file `vault`.
+- I file sono **scritti una volta sola**: non vengono mai modificati. Modificare un documento vuol dire aggiungerne uno nuovo e rimuovere il vecchio. Così una chiave e un nonce non cifrano mai due contenuti diversi, e non esistono "versioni vecchie" di un allegato da rimettere al loro posto.
+- Scambiare due file, metterne uno di un'altra cassaforte o rinominarlo fa fallire la verifica, perché cambiano chiave e AAD (vault_id e id).
+
+### 7.3 Chiavi degli allegati: casuali nell'indice, non derivate dalla DEK
+
+Ogni allegato ha **una chiave casuale, salvata nell'indice** (che è cifrato con la DEK). L'alternativa, chiavi derivate dalla DEK, è stata scartata per tre motivi:
+
+1. **Rotazione della DEK.** Con chiavi derivate, ogni `change_password` (che ora cambia la DEK) dovrebbe ricifrare tutti gli allegati: lento, e non atomico su N file. Con chiavi casuali si ricifra solo l'indice, cioè pochi KB.
+2. **Nessuna nuova dipendenza crittografica.** Derivare chiavi in modo corretto richiede una KDF come HKDF, cioè `hkdf` più `sha2`. Le chiavi casuali richiedono solo `getrandom`.
+3. **Stesso livello di protezione per il futuro.** Chi ha una vecchia copia di `vault` e la vecchia password ricava le chiavi degli allegati di allora, cioè di documenti che poteva già leggere. Non ricava quelle degli allegati aggiunti dopo il cambio di password, che stanno solo nel nuovo indice.
+
+Il costo è di 56 byte per allegato nell'indice. Il rischio è che, se `vault` e tutte le sue 3 copie andassero persi, gli allegati non sarebbero più leggibili. Con chiavi derivate però si perderebbero comunque nomi e collegamenti, che stanno nei record.
+
+Se in futuro vorrai una "rotazione completa", che ricifra anche gli allegati, potrà essere un'azione esplicita e più lenta, separata da `change_password`.
+
+### 7.4 Salvataggio atomico con gli allegati
+
+- **Aggiunta** (`add_attachment`): si scrive `allegati/<id>.tmp`, poi `fsync`, `rename` in `<id>.bpatt` e `fsync` della cartella. Poi si salva `vault` con l'indice aggiornato (§8). L'operazione è definitiva quando la funzione ritorna.
+- **Rimozione** (`remove_attachment`): l'allegato esce dall'indice e finisce tra i "rimossi", con la generazione corrente; poi si salva `vault`. **Il file resta su disco per altri 3 salvataggi**, perché le 3 copie `vault.bakN` lo citano ancora. Viene eliminato dal salvataggio successivo a quello.
+- **Interruzione a metà** (crash o batteria scarica):
+
+| Momento dell'interruzione | Cosa resta | Cosa succede all'apertura successiva |
+| --- | --- | --- |
+| durante la scrittura del `.tmp` | un `.tmp` | viene eliminato: non è mai stato un allegato |
+| dopo il `rename`, prima del salvataggio di `vault` | un `.bpatt` che nessuno cita (orfano) | **non viene eliminato in automatico**; l'app lo segnala e chiede (fase 1) |
+| durante il salvataggio di `vault` | il `vault` vecchio è intatto (§8) | come sopra |
+
+Un orfano può nascere anche ripristinando a mano una copia vecchia. Per questo non lo cancelliamo mai da soli: potrebbe essere un documento vero.
+
+### 7.5 Copie di sicurezza
+
+- Le 3 copie riguardano solo il file `vault`, che è piccolo. Gli allegati non vengono duplicati, perché nessuno li modifica.
+- Grazie alla regola dei 3 salvataggi (§7.4), ogni copia `vault.bakN` trova ancora tutti i suoi allegati.
+- Una copia fatta dall'utente consiste nel copiare l'intera cartella. Se la copia parte mentre l'app salva, nel caso peggiore manca un allegato aggiunto in quel momento: l'app lo segnala come mancante (`AttachmentMissing`), senza perdere il resto.
+- Dopo `change_password` le copie `vault.bakN` restano apribili con la vecchia password. L'app dovrà dirlo e offrire di eliminarle.
+
+### 7.6 Cosa resta visibile dall'esterno
+
+| Informazione | A. File unico | B. File separati |
+| --- | --- | --- |
+| Contenuto, nomi dei documenti, tipi | nascosti | nascosti (i nomi dei file sono casuali) |
+| Numero di documenti | nascosto | **visibile** |
+| Dimensione di ogni documento | nascosta | **approssimativa**, con il padding Padmé (sotto) |
+| Quando è stato aggiunto un documento | nascosto | **visibile** (data del file) |
+| Dimensione totale | visibile, arrotondata | visibile, arrotondata |
+| Presenza di uno slot di recupero | visibile (tipo dello slot) | visibile (tipo dello slot) |
+
+**Padding degli allegati: Padmé.** Arrotondare a 4 KiB non basta per i documenti. Un PDF standard (per esempio le condizioni di polizza di una certa compagnia) ha una dimensione esatta riconoscibile, e con precisione di 4 KiB si potrebbe indovinare di quale documento si tratta. Padmé è un arrotondamento pubblicato (Nikitin et al., PURBs, 2019) che spreca al massimo circa il 12 % e lascia trapelare pochissimo della dimensione reale. È solo aritmetica sulla lunghezza, non una primitiva crittografica. Minimo 4 KiB.
+
+## 8. Salvataggio atomico del file `vault`
+
+1. Si scrive `vault.tmp` (`create_new`, permessi 0600 su Unix), poi `fsync`.
+2. Si ruotano le copie: `bak2 → bak3`, `bak1 → bak2`, poi si copia `vault` in `bak1`.
+3. `rename(vault.tmp → vault)`, che è atomico, poi `fsync` della cartella.
+4. Si eliminano i file degli allegati rimossi da almeno 3 salvataggi (§7.4).
+
+**Conflitti.** Il file `.lock` resta bloccato finché la cassaforte è aperta, quindi due istanze dell'app non possono aprirla insieme. Prima di sovrascrivere, `save` rilegge anche `nonce_contenuto` dal disco: se un programma esterno (per esempio un servizio di sincronizzazione) ha cambiato il file, restituisce `ModifiedOnDisk` invece di sovrascriverlo.
+
+## 9. API pubblica
 
 ```rust
-/// Password principale. Non implementa Display; Debug stampa "Password(***)". Azzerata al drop.
+/// Password principale. Debug stampa "Password(***)", niente Display. Azzerata al drop.
+/// La normalizzazione NFC avviene dentro bp-core.
 pub struct Password(/* Zeroizing<String> */);
-impl Password { pub fn new(s: String) -> Self; }
 
-/// Byte sensibili (contenuto della cassaforte). Debug non mostra il contenuto. Azzerati al drop.
+/// Byte sensibili (record, allegati). Debug non mostra il contenuto. Azzerati al drop.
 pub struct SecretBytes(/* Zeroizing<Vec<u8>> */);
 impl SecretBytes { pub fn new(v: Vec<u8>) -> Self; pub fn expose(&self) -> &[u8]; }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct KdfParams { pub m_cost_kib: u32, pub t_cost: u32, pub p_cost: u32 }
-impl Default for KdfParams { /* 64 MiB, 3, 1 */ }
+pub struct KdfParams { pub m_cost_kib: u32, pub t_cost: u32, pub p_cost: u32 }  // Default: 64 MiB, 3, 1
 
-/// Cassaforte aperta: tiene la DEK in memoria. Nessun Clone, nessun Debug che mostri dati.
-pub struct UnlockedVault { /* path, dek, kdf, salt, nonce_chiave, DEK cifrata, contenuto, nonce letto */ }
+/// Identificativo di un allegato: 16 byte casuali. Non è un segreto (è il nome del file).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AttachmentId([u8; 16]);
 
-/// Crea un nuovo file. Fallisce con AlreadyExists se esiste già: non sovrascrive mai.
-pub fn create(path: &Path, password: &Password, params: KdfParams) -> Result<UnlockedVault, VaultError>;
+pub struct AttachmentInfo { pub id: AttachmentId, pub size: u64 }
 
-/// Apre una cassaforte esistente.
-pub fn unlock(path: &Path, password: &Password) -> Result<UnlockedVault, VaultError>;
+/// Cassaforte aperta. Nessun Clone; Debug non mostra dati. Tiene il .lock finché esiste.
+pub struct UnlockedVault { /* … */ }
+
+/// Crea la cartella della cassaforte. Errore AlreadyExists se esiste già: non sovrascrive mai.
+pub fn create(dir: &Path, password: &Password, params: KdfParams) -> Result<UnlockedVault, VaultError>;
+pub fn unlock(dir: &Path, password: &Password) -> Result<UnlockedVault, VaultError>;
 
 impl UnlockedVault {
-    pub fn contents(&self) -> &SecretBytes;
-    pub fn set_contents(&mut self, data: SecretBytes);
-
-    /// Ricifra con un nonce nuovo e salva in modo atomico. Non richiede la password
-    /// e non riesegue Argon2: riusa la DEK cifrata già presente.
+    pub fn records(&self) -> &SecretBytes;
+    pub fn set_records(&mut self, data: SecretBytes);
+    /// Salva il file `vault` (record + indice). Non riesegue Argon2.
     pub fn save(&mut self) -> Result<(), VaultError>;
 
-    /// Richiede la password attuale (verificata di nuovo con Argon2), genera salt,
-    /// nonce e (vedi decisione 1) una nuova DEK, poi salva.
+    pub fn attachments(&self) -> Vec<AttachmentInfo>;
+    /// Scrive il file cifrato e salva `vault`: alla fine l'aggiunta è definitiva.
+    /// Salva anche eventuali modifiche ai record ancora in sospeso.
+    pub fn add_attachment(&mut self, data: SecretBytes) -> Result<AttachmentId, VaultError>;
+    pub fn read_attachment(&self, id: AttachmentId) -> Result<SecretBytes, VaultError>;
+    /// Toglie l'allegato dall'indice e salva. Il file sparisce dopo 3 salvataggi.
+    pub fn remove_attachment(&mut self, id: AttachmentId) -> Result<(), VaultError>;
+    /// Numero di file in allegati/ che l'indice non cita (§7.4). Si eliminano solo
+    /// con conferma dell'utente (API della fase 1).
+    pub fn orphan_count(&self) -> Result<usize, VaultError>;
+
     pub fn change_password(&mut self, current: &Password, new: &Password,
                            params: KdfParams) -> Result<(), VaultError>;
 
-    /// Chiude la cassaforte: consuma il valore e azzera DEK e contenuto.
-    /// Dopo lock il compilatore impedisce di usarla ancora. Anche il drop azzera.
+    /// Chiude: consuma il valore, azzera DEK, chiavi degli allegati e record, rilascia il .lock.
     pub fn lock(self);
 }
 
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum VaultError {
-    Io(std::io::ErrorKind),     // solo il tipo di errore: niente percorsi né contenuti
+    Io(std::io::ErrorKind),     // solo il tipo: niente percorsi né contenuti
     AlreadyExists,
-    NotAVault,                  // magic errato
+    NotAVault,
     UnsupportedVersion(u16),
-    InvalidHeader,              // flag, limiti, lunghezze, padding
-    WrongPasswordOrTampered,    // tag della DEK non valido: indistinguibili per costruzione
-    Corrupted,                  // DEK corretta ma contenuto non autentico o troncato
+    InvalidHeader,              // flag, slot, limiti, lunghezze, padding
+    WrongPasswordOrTampered,    // tag dello slot non valido: indistinguibili per costruzione
+    Corrupted,                  // DEK giusta ma contenuto non autentico o troncato
     ModifiedOnDisk,
-    WeakParams,                 // create o change_password con parametri sotto il minimo
-    Rng,                        // il generatore del sistema operativo non ha risposto
+    AlreadyOpen,                // .lock tenuto da un'altra istanza
+    WeakParams,
+    UnsupportedSlot,            // change_password con uno slot che questa versione non sa aggiornare
+    AttachmentNotFound,         // id assente dall'indice
+    AttachmentMissing,          // nell'indice ma il file non c'è
+    AttachmentCorrupted,
+    TooLarge,                   // allegato > 64 MiB o vault > 64 MiB
+    Rng,
 }
-// Display in italiano, senza dati sensibili. Error implementato a mano, senza thiserror.
+// Display in italiano, senza dati sensibili; Error implementato a mano.
 ```
 
-In v1 il contenuto è un blocco di byte opaco. Il modello dei dati (voci, documenti, polizze, IBAN) è lavoro della fase 1, sopra questa API.
+Il guscio Tauri terrà `UnlockedVault` in uno stato protetto da `Mutex`. All'interfaccia arrivano solo i dati da mostrare, mai le chiavi.
 
-Il guscio Tauri terrà `UnlockedVault` in uno stato protetto da `Mutex`. All'interfaccia non arriverà mai né la DEK né la password dopo `unlock`.
+## 10. Test previsti (regola 6)
 
-## 5. Test previsti (regola 6)
+**File `vault`**
 
-- Andata e ritorno: `create` → `save` → `unlock` → stesso contenuto, anche vuoto e anche al limite dei 4 KiB.
-- Password sbagliata → `WrongPasswordOrTampered`.
-- **Ogni byte** dell'intestazione alterato, uno alla volta → errore, mai un'apertura riuscita.
-- Byte del contenuto cifrato alterati (primo, ultimo, nel tag, a campione) → `Corrupted`.
-- File troncato a ogni lunghezza tra 0 e 144 e a campione oltre → errore. Anche byte aggiunti in coda → errore.
-- Versione 2, flag ≠ 0, m_cost enorme → errore immediato, senza eseguire Argon2 (verificato con un limite di tempo).
-- Due `save` consecutivi producono nonce diversi.
-- `change_password`: la vecchia password non apre più, la nuova sì, la password attuale sbagliata viene rifiutata.
-- Salvataggio atomico: con un `.tmp` rimasto o un errore simulato, il file originale resta apribile. Dopo 4 salvataggi esistono esattamente 3 copie.
-- `ModifiedOnDisk` quando il file cambia tra l'apertura e il salvataggio.
-- Vettori di test fissi (file v1 salvato nel repository) per accorgersi di qualunque cambiamento involontario del formato.
-- Nei test Argon2 usa parametri bassi, possibili solo con `#[cfg(test)]`. Il codice di produzione rifiuta parametri sotto i limiti.
+- Andata e ritorno con record vuoti, piccoli e al limite dei 4 KiB.
+- Password sbagliata → `WrongPasswordOrTampered`. Password con "è" scritta in forma composta e in forma scomposta → stessa cassaforte (NFC).
+- **Ogni byte** dei 572 dell'intestazione alterato, uno alla volta → errore, mai un'apertura riuscita.
+- Contenuto cifrato alterato (primo byte, ultimo, tag, a campione) → `Corrupted`.
+- File troncato a ogni lunghezza tra 0 e 572 e a campione oltre → errore. Byte aggiunti in coda → errore.
+- Versione 2, flag ≠ 0, m_cost enorme → errore immediato, senza eseguire Argon2.
+- Slot: slot 0 non di tipo password, slot vuoto con byte ≠ 0, tipo sconosciuto, byte riservati ≠ 0 → `InvalidHeader`.
+- Slot di tipo 2 presente (costruito nel test): l'apertura e `save` funzionano e lo slot resta identico byte per byte; `change_password` restituisce `UnsupportedSlot` e lascia tutto invariato.
+- `change_password`: la vecchia password non apre più; la DEK è cambiata (la vecchia `bak1` non si apre con la nuova password); gli allegati si leggono ancora e i loro file non sono cambiati.
+- Due `save` consecutivi producono nonce diversi e la generazione aumenta.
+- Atomicità: con un `.tmp` rimasto o un errore simulato, il `vault` originale resta apribile. Dopo 4 salvataggi esistono esattamente 3 copie.
+- `AlreadyOpen` con due aperture insieme; `ModifiedOnDisk` se il file cambia tra apertura e salvataggio.
 
-Dipendenze di produzione: `chacha20poly1305`, `argon2`, `getrandom`, `zeroize`, tutte già approvate. Per i file temporanei dei test niente `tempfile`: una cartella con nome casuale preso da `getrandom`.
+**Allegati**
 
-## 6. Decisioni da prendere prima di implementare
+- Andata e ritorno a 0 byte, 1 byte, ai confini di Padmé e a 64 MiB; 64 MiB + 1 → `TooLarge`.
+- File allegato alterato o troncato → `AttachmentCorrupted`. Due allegati scambiati di nome → errore. File di un'altra cassaforte (vault_id diverso) → errore. File mancante → `AttachmentMissing`.
+- La rimozione lascia il file per 3 salvataggi, poi lo elimina; ogni `bakN` aperta trova tutti i suoi allegati.
+- Crash simulato tra `rename` e salvataggio di `vault`: l'orfano resta, `orphan_count` = 1, nessuna cancellazione automatica.
 
-1. **`change_password` genera anche una nuova DEK?** Consigliato: sì. Se la password viene cambiata perché è trapelata, chi ha una vecchia copia del file e la vecchia password ricava la DEK. Con la stessa DEK aprirebbe anche tutte le versioni future. Ricifrare tutto costa pochi millisecondi. Conseguenza: in fase 4 le quote Shamir andranno su uno slot di recupero dedicato, non sulla DEK, oppure andranno rigenerate. Le 3 copie `.bak` restano comunque apribili con la vecchia password: l'app dovrà dirlo e offrire di eliminarle.
-2. **Normalizzazione Unicode della password (NFC).** La stessa "è" può arrivare come byte diversi a seconda della tastiera o del sistema. Senza normalizzazione, una persona potrebbe non riuscire più ad aprire la sua cassaforte da un altro dispositivo. Serve la crate `unicode-normalization` (progetto unicode-rs, molto diffusa, senza dipendenze di rete). Consigliato: sì. È una **nuova dipendenza**, quindi serve il tuo ok. Va decisa ora, perché cambiarla dopo renderebbe illeggibili le cassaforti esistenti.
-3. **Padding a blocchi di 4 KiB.** Consigliato: sì. Costa al massimo 4 KiB per file.
+**Vettori di test fissi**: una cassaforte v1 completa (con un allegato), salvata nel repository, per accorgersi di qualunque cambiamento involontario del formato.
 
-## 7. Limiti noti della v1 (da dire apertamente)
+Nei test Argon2 usa parametri bassi, possibili solo con `#[cfg(test)]`. Per le cartelle temporanee niente `tempfile`: un nome casuale preso da `getrandom`.
 
-- **Rollback:** chi ha accesso al disco può rimettere al suo posto una versione precedente e valida del file, e senza uno stato esterno non è rilevabile.
-- La cassaforte intera sta in memoria: va bene per password e documenti piccoli. Per file grandi servirà una cifratura a blocchi (STREAM), quindi una v2.
-- Nei metadati del file system restano visibili il nome del file, le date e la dimensione approssimativa.
+**Dipendenze di produzione**: `chacha20poly1305`, `argon2`, `getrandom`, `zeroize`, `unicode-normalization`, tutte approvate. Nella fase 4 servirà una dipendenza per X25519 (§4), da approvare allora.
+
+## 11. Decisioni approvate
+
+Revisione 1:
+
+1. `change_password` genera sempre una **nuova chiave dati**.
+2. La password viene **normalizzata in Unicode (NFC)** prima di Argon2. Dipendenza approvata: `unicode-normalization`.
+3. Il contenuto del file `vault` ha un **padding a blocchi di 4 KiB**.
+
+Revisione 2:
+
+4. **Tabella degli slot**: 4 slot da 128 byte, slot 0 sempre password, intestazione di 572 byte.
+5. **Recupero asimmetrico nella fase 4** (X25519 con sealed box o HPKE): è l'unico modo perché `change_password` aggiorni lo slot di recupero senza la chiave privata. Ora si approva solo il layout; la dipendenza si decide nella fase 4.
+6. **Allegati in file separati** (strada B), con la cassaforte che diventa una cartella.
+7. **Chiavi degli allegati casuali nell'indice** invece che derivate dalla DEK (§7.3).
+8. **Padding Padmé per gli allegati** (al massimo circa il 12 % in più).
+9. **Allegati scritti una volta sola**: `add_attachment` e `remove_attachment` salvano subito; gli orfani non si cancellano mai in automatico.
+
+## 12. Limiti noti della v1 (da dire apertamente)
+
+- **Rollback.** Chi ha accesso al disco può rimettere al suo posto una versione precedente e valida di `vault`. Nella fase 1 l'app potrà ricordare, fuori dalla cassaforte, l'ultima generazione vista per ogni vault_id, e avvisare se torna indietro.
+- **Strada B.** Numero, dimensione approssimativa e data degli allegati sono visibili (§7.6).
+- **Copie dopo `change_password`.** Le copie `bakN` restano apribili con la vecchia password finché non vengono eliminate (§7.5).
+- **Fase 4.** Rimuovere uno slot di recupero non toglie a chi ha la chiave privata l'accesso alle copie vecchie del file.
+- **Metadati del file system.** Il nome della cartella e le date dei file restano visibili.
+
+---
+
+## Appendice A. Storia delle revisioni
+
+| Revisione | Data | Modifiche |
+| --- | --- | --- |
+| 1 | 11/12/2026 | Prima proposta: un solo slot senza struttura, intestazione di 144 byte, file unico. |
+| 2 | 11/12/2026 | Tabella di 4 slot e vault_id (intestazione da 144 a 572 byte, +428); allegati in file separati; la cassaforte diventa una cartella. Approvata. |
