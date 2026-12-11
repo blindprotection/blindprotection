@@ -651,3 +651,456 @@ fn vettore_di_prova_v1() {
     assert_eq!(records_of(&v), VETTORE_RECORD);
     assert_eq!(v.generation_for_tests(), 1);
 }
+
+// ================================================================ allegati (passo B)
+
+use crate::AttachmentId;
+use crate::attachments::{self, HEADER_LEN as ATT_HEADER_LEN, MAX_ATTACHMENT_LEN};
+
+fn dati(n: usize, seme: u8) -> Vec<u8> {
+    (0..n)
+        .map(|i| (i as u8).wrapping_mul(31).wrapping_add(seme))
+        .collect()
+}
+
+fn bpatt(dir: &Path, id: AttachmentId) -> PathBuf {
+    attachments::path_of(dir, &id.bytes_for_tests())
+}
+
+fn file_in_allegati(dir: &Path) -> usize {
+    fs::read_dir(dir.join("allegati")).map_or(0, |d| d.count())
+}
+
+fn copia_cartella(da: &Path, a: &Path) {
+    fs::create_dir_all(a).unwrap();
+    for entry in fs::read_dir(da).unwrap() {
+        let entry = entry.unwrap();
+        let dest = a.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copia_cartella(&entry.path(), &dest);
+        } else {
+            fs::copy(entry.path(), dest).unwrap();
+        }
+    }
+}
+
+/// Apre `vault` e ogni copia `vault.bakN` insieme agli allegati presenti su disco,
+/// e verifica che ognuna legga tutti gli allegati del proprio indice.
+fn ogni_copia_trova_i_suoi_allegati(t: &Tmp, dir: &Path) -> usize {
+    let mut aperte = 0;
+    for nome in [VAULT_FILE, BACKUPS[0], BACKUPS[1], BACKUPS[2]] {
+        let Ok(bytes) = fs::read(dir.join(nome)) else {
+            continue;
+        };
+        let copia = t.root.join(format!(
+            "copia-{nome}-{}",
+            aperte + 100 * file_in_allegati(dir)
+        ));
+        let _ = fs::remove_dir_all(&copia);
+        copia_cartella(&dir.join("allegati"), &copia.join("allegati"));
+        fs::write(copia.join(VAULT_FILE), bytes).unwrap();
+        let v = unlock(&copia, &pw(PASSWORD)).unwrap();
+        for a in v.attachments() {
+            let letto = v.read_attachment(a.id);
+            assert!(letto.is_ok(), "{nome}: {:?}", letto.err());
+        }
+        aperte += 1;
+    }
+    aperte
+}
+
+#[test]
+fn allegati_andata_e_ritorno() {
+    let t = Tmp::new();
+    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    // Confini di Padmé: `b - 8` byte riempiono esattamente il blocco, `b - 7` passano al successivo.
+    let b = attachments::padded_body_len(5000).unwrap();
+    assert_eq!(b, 5120);
+    let dimensioni = [0usize, 1, 4088, 4089, b - 8, b - 7, (1 << 20) + 3];
+    let mut ids = Vec::new();
+    for (i, n) in dimensioni.iter().enumerate() {
+        ids.push(
+            v.add_attachment(SecretBytes::new(dati(*n, i as u8)))
+                .unwrap(),
+        );
+    }
+    v.lock();
+
+    let v = unlock(&t.vault(), &pw(PASSWORD)).unwrap();
+    let elenco = v.attachments();
+    assert_eq!(elenco.len(), dimensioni.len());
+    for (i, (n, id)) in dimensioni.iter().zip(&ids).enumerate() {
+        assert_eq!(elenco[i].id, *id);
+        assert_eq!(elenco[i].size, *n as u64);
+        assert_eq!(
+            v.read_attachment(*id).unwrap().expose(),
+            &dati(*n, i as u8)[..]
+        );
+        // Dimensione del file: intestazione + Padmé (minimo 4096) + tag.
+        let atteso = ATT_HEADER_LEN + attachments::padded_body_len(*n).unwrap() + 16;
+        assert_eq!(
+            fs::metadata(bpatt(&t.vault(), *id)).unwrap().len(),
+            atteso as u64
+        );
+    }
+}
+
+#[test]
+fn allegato_al_limite_dei_64_mib() {
+    let t = Tmp::new();
+    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    assert_eq!(
+        v.add_attachment(SecretBytes::new(vec![7; MAX_ATTACHMENT_LEN + 1]))
+            .err(),
+        Some(VaultError::TooLarge)
+    );
+    assert_eq!(file_in_allegati(&t.vault()), 0);
+    let id = v
+        .add_attachment(SecretBytes::new(vec![7; MAX_ATTACHMENT_LEN]))
+        .unwrap();
+    let letto = v.read_attachment(id).unwrap();
+    assert_eq!(letto.expose().len(), MAX_ATTACHMENT_LEN);
+    assert!(letto.expose().iter().all(|b| *b == 7));
+}
+
+#[test]
+fn stesso_contenuto_file_diversi() {
+    let t = Tmp::new();
+    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let a = v.add_attachment(SecretBytes::new(dati(3000, 1))).unwrap();
+    let b = v.add_attachment(SecretBytes::new(dati(3000, 1))).unwrap();
+    assert_ne!(a, b);
+    let fa = fs::read(bpatt(&t.vault(), a)).unwrap();
+    let fb = fs::read(bpatt(&t.vault(), b)).unwrap();
+    assert_eq!(fa.len(), fb.len());
+    assert_ne!(fa[ATT_HEADER_LEN..], fb[ATT_HEADER_LEN..]);
+}
+
+#[test]
+fn ogni_byte_di_un_allegato_alterato_viene_rifiutato() {
+    let t = Tmp::new();
+    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let id = v.add_attachment(SecretBytes::new(dati(3000, 9))).unwrap();
+    let path = bpatt(&t.vault(), id);
+    let originale = fs::read(&path).unwrap();
+    let n = originale.len();
+    let mut posizioni: Vec<usize> = (0..ATT_HEADER_LEN).collect();
+    posizioni.extend([ATT_HEADER_LEN, n - 17, n - 16, n - 1]);
+    posizioni.extend((ATT_HEADER_LEN..n).step_by(97));
+    for i in posizioni {
+        let mut b = originale.clone();
+        b[i] ^= 0x01;
+        fs::write(&path, &b).unwrap();
+        let r = v.read_attachment(id);
+        assert!(
+            matches!(
+                r,
+                Err(VaultError::AttachmentCorrupted | VaultError::UnsupportedVersion(_))
+            ),
+            "byte {i}: {:?}",
+            r.err()
+        );
+    }
+    fs::write(&path, &originale).unwrap();
+    assert_eq!(v.read_attachment(id).unwrap().expose(), &dati(3000, 9)[..]);
+}
+
+#[test]
+fn allegato_troncato_o_allungato() {
+    let t = Tmp::new();
+    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let id = v.add_attachment(SecretBytes::new(dati(3000, 2))).unwrap();
+    let path = bpatt(&t.vault(), id);
+    let originale = fs::read(&path).unwrap();
+    let n = originale.len();
+    let mut lunghezze: Vec<usize> = (0..=ATT_HEADER_LEN).collect();
+    lunghezze.extend([ATT_HEADER_LEN + 1, n / 2, n - 16, n - 1]);
+    for len in lunghezze {
+        fs::write(&path, &originale[..len]).unwrap();
+        assert_eq!(
+            v.read_attachment(id).err(),
+            Some(VaultError::AttachmentCorrupted),
+            "lunghezza {len}"
+        );
+    }
+    let mut lungo = originale.clone();
+    lungo.push(0);
+    fs::write(&path, &lungo).unwrap();
+    assert_eq!(
+        v.read_attachment(id).err(),
+        Some(VaultError::AttachmentCorrupted)
+    );
+}
+
+#[test]
+fn allegati_scambiati_o_di_un_altra_cassaforte() {
+    let t = Tmp::new();
+    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let a = v.add_attachment(SecretBytes::new(dati(100, 1))).unwrap();
+    let b = v.add_attachment(SecretBytes::new(dati(100, 2))).unwrap();
+    let (pa, pb) = (bpatt(&t.vault(), a), bpatt(&t.vault(), b));
+    let (fa, fb) = (fs::read(&pa).unwrap(), fs::read(&pb).unwrap());
+    fs::write(&pa, &fb).unwrap();
+    fs::write(&pb, &fa).unwrap();
+    assert_eq!(
+        v.read_attachment(a).err(),
+        Some(VaultError::AttachmentCorrupted)
+    );
+    assert_eq!(
+        v.read_attachment(b).err(),
+        Some(VaultError::AttachmentCorrupted)
+    );
+    fs::write(&pa, &fa).unwrap();
+    fs::write(&pb, &fb).unwrap();
+
+    // Un allegato di un'altra cassaforte, messo al posto di uno dei nostri.
+    let altra = t.root.join("altra.bpvault");
+    let mut w = create(&altra, &pw(PASSWORD), PARAMS).unwrap();
+    let x = w.add_attachment(SecretBytes::new(dati(100, 1))).unwrap();
+    assert_ne!(w.vault_id_for_tests(), v.vault_id_for_tests());
+    fs::write(&pa, fs::read(bpatt(&altra, x)).unwrap()).unwrap();
+    assert_eq!(
+        v.read_attachment(a).err(),
+        Some(VaultError::AttachmentCorrupted)
+    );
+
+    // Un id che questa cassaforte non conosce.
+    assert_eq!(
+        v.read_attachment(x).err(),
+        Some(VaultError::AttachmentNotFound)
+    );
+    assert_eq!(
+        v.remove_attachment(x).err(),
+        Some(VaultError::AttachmentNotFound)
+    );
+}
+
+#[test]
+fn allegato_mancante() {
+    let t = Tmp::new();
+    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let id = v.add_attachment(SecretBytes::new(dati(10, 0))).unwrap();
+    fs::remove_file(bpatt(&t.vault(), id)).unwrap();
+    assert_eq!(
+        v.read_attachment(id).err(),
+        Some(VaultError::AttachmentMissing)
+    );
+}
+
+#[test]
+fn la_rimozione_aspetta_che_nessuna_copia_citi_il_file() {
+    let t = Tmp::new();
+    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap(); // generazione 0
+    let a = v.add_attachment(SecretBytes::new(dati(500, 1))).unwrap(); // 1
+    let b = v.add_attachment(SecretBytes::new(dati(500, 2))).unwrap(); // 2
+    v.remove_attachment(a).unwrap(); // 3: rimosso da qui
+    assert_eq!(v.generation_for_tests(), 3);
+    assert_eq!(v.tombstones_for_tests(), vec![(a, 3)]);
+    assert_eq!(v.attachments().len(), 1);
+    assert_eq!(
+        v.read_attachment(a).err(),
+        Some(VaultError::AttachmentNotFound)
+    );
+    assert_eq!(v.read_attachment(b).unwrap().expose(), &dati(500, 2)[..]);
+
+    for generazione in 3..=5 {
+        // bak3 ha la generazione `generazione - 3` < 3: cita ancora `a`.
+        assert!(bpatt(&t.vault(), a).exists(), "generazione {generazione}");
+        assert_eq!(ogni_copia_trova_i_suoi_allegati(&t, &t.vault()), 4);
+        v.save().unwrap();
+    }
+    // Generazione 6: bak3 è la 3, che non cita più `a`.
+    assert_eq!(v.generation_for_tests(), 6);
+    assert!(!bpatt(&t.vault(), a).exists());
+    assert!(bpatt(&t.vault(), b).exists());
+    assert!(v.tombstones_for_tests().is_empty());
+    assert_eq!(ogni_copia_trova_i_suoi_allegati(&t, &t.vault()), 4);
+    assert_eq!(v.orphan_count().unwrap(), 0);
+    v.save().unwrap();
+    v.lock();
+    let v = unlock(&t.vault(), &pw(PASSWORD)).unwrap();
+    assert!(v.tombstones_for_tests().is_empty());
+}
+
+#[test]
+fn orfani_conservati_e_tmp_eliminati() {
+    let t = Tmp::new();
+    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    v.add_attachment(SecretBytes::new(dati(10, 0))).unwrap();
+    // Interruzione tra la scrittura dell'allegato e il salvataggio di `vault`.
+    let orfano = crypto::random_array::<16>().unwrap();
+    let chiave = crypto::random_key().unwrap();
+    attachments::write(&t.vault(), &v.vault_id_for_tests(), &orfano, &chiave, b"x").unwrap();
+    // Interruzione durante la scrittura di un allegato.
+    let tmp = t
+        .vault()
+        .join("allegati")
+        .join(format!("{}.tmp", "ab".repeat(16)));
+    fs::write(&tmp, b"scrittura interrotta").unwrap();
+    assert_eq!(v.orphan_count().unwrap(), 1);
+    for _ in 0..5 {
+        v.save().unwrap();
+    }
+    v.lock();
+
+    let v = unlock(&t.vault(), &pw(PASSWORD)).unwrap();
+    assert!(!tmp.exists());
+    assert!(attachments::path_of(&t.vault(), &orfano).exists());
+    assert_eq!(v.orphan_count().unwrap(), 1);
+}
+
+#[test]
+fn change_password_non_tocca_i_file_degli_allegati() {
+    let t = Tmp::new();
+    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let id = v.add_attachment(SecretBytes::new(dati(4000, 3))).unwrap();
+    let prima = fs::read(bpatt(&t.vault(), id)).unwrap();
+    v.change_password(&pw(PASSWORD), &pw("nuova"), PARAMS)
+        .unwrap();
+    assert_eq!(fs::read(bpatt(&t.vault(), id)).unwrap(), prima);
+    v.lock();
+    let v = unlock(&t.vault(), &pw("nuova")).unwrap();
+    assert_eq!(v.read_attachment(id).unwrap().expose(), &dati(4000, 3)[..]);
+}
+
+#[test]
+fn data_di_modifica_costante() {
+    let t = Tmp::new();
+    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let id = v.add_attachment(SecretBytes::new(dati(10, 0))).unwrap();
+    let modificato = fs::metadata(bpatt(&t.vault(), id))
+        .unwrap()
+        .modified()
+        .unwrap();
+    assert_eq!(modificato, attachments::constant_file_time());
+}
+
+#[cfg(unix)]
+#[test]
+fn permessi_privati_degli_allegati() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Tmp::new();
+    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let id = v.add_attachment(SecretBytes::new(dati(10, 0))).unwrap();
+    let mode = fs::metadata(bpatt(&t.vault(), id))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+}
+
+#[test]
+fn add_attachment_salva_anche_i_record_in_sospeso() {
+    let t = Tmp::new();
+    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    v.set_records(SecretBytes::new(b"polizza casa: vedi allegato".to_vec()));
+    v.add_attachment(SecretBytes::new(dati(10, 0))).unwrap();
+    v.lock();
+    let v = unlock(&t.vault(), &pw(PASSWORD)).unwrap();
+    assert_eq!(records_of(&v), b"polizza casa: vedi allegato");
+    assert_eq!(v.attachments().len(), 1);
+}
+
+#[test]
+fn add_attachment_con_modifica_esterna_non_scrive_nulla() {
+    let t = Tmp::new();
+    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    v.save().unwrap();
+    write(&t.vault(), &fs::read(t.vault().join(BACKUPS[0])).unwrap());
+    assert_eq!(
+        v.add_attachment(SecretBytes::new(dati(10, 0))).err(),
+        Some(VaultError::ModifiedOnDisk)
+    );
+    assert_eq!(file_in_allegati(&t.vault()), 0);
+    assert!(v.attachments().is_empty());
+}
+
+fn blocca_la_scrittura_di_vault(dir: &Path) {
+    fs::create_dir(dir.join(TMP_FILE)).unwrap();
+    fs::write(dir.join(TMP_FILE).join("x"), b"x").unwrap();
+}
+
+#[test]
+fn add_attachment_con_salvataggio_fallito_toglie_il_file() {
+    let t = Tmp::new();
+    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    blocca_la_scrittura_di_vault(&t.vault());
+    assert!(matches!(
+        v.add_attachment(SecretBytes::new(dati(10, 0))),
+        Err(VaultError::Io(_))
+    ));
+    assert_eq!(file_in_allegati(&t.vault()), 0);
+    assert!(v.attachments().is_empty());
+    v.lock();
+    assert!(
+        unlock(&t.vault(), &pw(PASSWORD))
+            .unwrap()
+            .attachments()
+            .is_empty()
+    );
+}
+
+#[test]
+fn remove_attachment_con_salvataggio_fallito_non_cambia_nulla() {
+    let t = Tmp::new();
+    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let id = v.add_attachment(SecretBytes::new(dati(10, 4))).unwrap();
+    blocca_la_scrittura_di_vault(&t.vault());
+    assert!(matches!(v.remove_attachment(id), Err(VaultError::Io(_))));
+    assert_eq!(v.attachments().len(), 1);
+    assert!(v.tombstones_for_tests().is_empty());
+    assert_eq!(v.read_attachment(id).unwrap().expose(), &dati(10, 4)[..]);
+}
+
+#[test]
+fn allegati_in_una_cassaforte_copiata_senza_cartella_allegati() {
+    let t = Tmp::new();
+    vault_with(&t.vault(), b"dati");
+    let copia = t.copy_as_vault("copiata.bpvault", &read(&t.vault()));
+    let mut v = unlock(&copia, &pw(PASSWORD)).unwrap();
+    assert_eq!(v.orphan_count().unwrap(), 0);
+    let id = v.add_attachment(SecretBytes::new(dati(10, 5))).unwrap();
+    assert_eq!(v.read_attachment(id).unwrap().expose(), &dati(10, 5)[..]);
+}
+
+const VETTORE_ALLEGATO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/vectors/v1-allegato");
+const VETTORE_ALLEGATO_RECORD: &[u8] = b"Blind Protection: vettore v1 con un allegato";
+const VETTORE_ALLEGATO_DATI: &[u8] = b"%PDF-1.7 finto: condizioni di polizza, vettore di prova v1";
+
+/// Rigenera il vettore con allegato (stesse avvertenze di `genera_vettore_di_prova`):
+/// `cargo test -p bp-core -- --ignored genera_vettore_con_allegato`
+#[test]
+#[ignore = "rigenera il vettore di prova con allegato"]
+fn genera_vettore_con_allegato() {
+    let t = Tmp::new();
+    let mut v = create(&t.vault(), &pw(VETTORE_PASSWORD), PARAMS).unwrap();
+    v.set_records(SecretBytes::new(VETTORE_ALLEGATO_RECORD.to_vec()));
+    let id = v
+        .add_attachment(SecretBytes::new(VETTORE_ALLEGATO_DATI.to_vec()))
+        .unwrap();
+    v.lock();
+    let dest = Path::new(VETTORE_ALLEGATO);
+    let _ = fs::remove_dir_all(dest);
+    fs::create_dir_all(dest.join("allegati")).unwrap();
+    fs::write(dest.join(VAULT_FILE), read(&t.vault())).unwrap();
+    let nome = bpatt(&t.vault(), id);
+    fs::copy(&nome, dest.join("allegati").join(nome.file_name().unwrap())).unwrap();
+}
+
+#[test]
+fn vettore_di_prova_v1_con_allegato() {
+    let t = Tmp::new();
+    let dir = t.root.join("vettore-allegato.bpvault");
+    copia_cartella(Path::new(VETTORE_ALLEGATO), &dir);
+    let v = unlock(&dir, &pw(VETTORE_PASSWORD)).unwrap();
+    assert_eq!(records_of(&v), VETTORE_ALLEGATO_RECORD);
+    let elenco = v.attachments();
+    assert_eq!(elenco.len(), 1);
+    assert_eq!(elenco[0].size, VETTORE_ALLEGATO_DATI.len() as u64);
+    assert_eq!(
+        v.read_attachment(elenco[0].id).unwrap().expose(),
+        VETTORE_ALLEGATO_DATI
+    );
+    assert_eq!(v.orphan_count().unwrap(), 0);
+}

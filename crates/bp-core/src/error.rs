@@ -31,6 +31,12 @@ pub enum VaultError {
     WeakParams,
     /// C'è uno slot che questa versione non sa aggiornare.
     UnsupportedSlot,
+    /// Nessun allegato con questo id nell'indice.
+    AttachmentNotFound,
+    /// L'allegato è nell'indice ma il suo file non c'è.
+    AttachmentMissing,
+    /// Il file dell'allegato è danneggiato, troncato o non appartiene a questa cassaforte.
+    AttachmentCorrupted,
     /// Dati oltre la dimensione massima consentita.
     TooLarge,
     /// Il generatore casuale del sistema operativo non ha risposto.
@@ -62,6 +68,11 @@ impl fmt::Display for VaultError {
             Self::UnsupportedSlot => f.write_str(
                 "questa versione dell'app non sa aggiornare tutti gli accessi della cassaforte",
             ),
+            Self::AttachmentNotFound => f.write_str("l'allegato non esiste in questa cassaforte"),
+            Self::AttachmentMissing => f.write_str("il file dell'allegato non si trova"),
+            Self::AttachmentCorrupted => {
+                f.write_str("il file dell'allegato è danneggiato o è stato modificato")
+            }
             Self::TooLarge => f.write_str("i dati sono troppo grandi per la cassaforte"),
             Self::Rng => f.write_str("il generatore di numeri casuali del sistema non ha risposto"),
         }

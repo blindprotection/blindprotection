@@ -30,3 +30,10 @@ path = "fuzz_targets/payload.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "bpatt"
+path = "fuzz_targets/bpatt.rs"
+test = false
+doc = false
+bench = false

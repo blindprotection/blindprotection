@@ -1,16 +1,19 @@
 //! API pubblica della cassaforte (design §5, §8, §9).
 
+use std::collections::HashSet;
 use std::fmt;
 use std::fs::{self, File};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use zeroize::Zeroizing;
 
+use crate::attachments;
 use crate::crypto::{self, KEY_LEN, SecretKey, TAG_LEN};
 use crate::error::VaultError;
 use crate::format::{self, HEADER_LEN, Header, PasswordSlot, Slot};
 use crate::kdf::{self, KdfParams};
-use crate::payload::Payload;
+use crate::payload::{AttachmentEntry, Payload, Tombstone};
 use crate::secret::{Password, SecretBytes};
 use crate::storage;
 
@@ -190,6 +193,13 @@ pub fn unlock(dir: &Path, password: &Password) -> Result<UnlockedVault, VaultErr
     .map_err(|_| VaultError::Corrupted)?;
     let payload = Payload::parse(&plain)?;
 
+    // Un `.tmp` in `allegati/` non è mai diventato un allegato (design §7.4): si toglie.
+    if let Ok(listing) = attachments::list(dir) {
+        for tmp in listing.temporaries {
+            let _ = fs::remove_file(tmp);
+        }
+    }
+
     Ok(UnlockedVault {
         dir: dir.to_path_buf(),
         _lock: lock,
@@ -198,6 +208,21 @@ pub fn unlock(dir: &Path, password: &Password) -> Result<UnlockedVault, VaultErr
         payload,
     })
 }
+
+/// Identificativo di un allegato: 16 byte casuali. Non è un segreto (è il nome del file).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AttachmentId([u8; 16]);
+
+/// Un allegato nell'indice: id e dimensione dei dati in chiaro.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttachmentInfo {
+    pub id: AttachmentId,
+    pub size: u64,
+}
+
+/// Numero di salvataggi dopo i quali il file di un allegato rimosso non è più citato
+/// da nessuna copia `vault.bakN` (design §7.4).
+const BACKUP_COUNT: u64 = storage::BACKUPS.len() as u64;
 
 impl UnlockedVault {
     /// I record della cassaforte (formato definito dalla fase 1).
@@ -226,6 +251,57 @@ impl UnlockedVault {
             .ok_or(VaultError::TooLarge)
     }
 
+    /// Cifra e scrive il file `vault` con la generazione successiva.
+    ///
+    /// Restituisce anche se il nuovo file è al suo posto: può esserlo pure in caso di errore,
+    /// se l'errore arriva dopo il `rename` (fsync della cartella). In quel caso lo stato in
+    /// memoria segue comunque quello su disco.
+    fn persist(
+        &mut self,
+        template: &Header,
+        new_dek: Option<SecretKey>,
+    ) -> (bool, Result<(), VaultError>) {
+        let generation = match self.next_generation() {
+            Ok(g) => g,
+            Err(e) => return (false, Err(e)),
+        };
+        let dek: &[u8; KEY_LEN] = new_dek.as_deref().unwrap_or(&self.dek);
+        let (header, file) = match encrypt_file(template, dek, &self.payload, generation) {
+            Ok(x) => x,
+            Err(e) => return (false, Err(e)),
+        };
+        let result = storage::write_atomic(&self.dir, &file);
+        let committed = result.is_ok()
+            || matches!(storage::disk_content_nonce(&self.dir), Ok(Some(n)) if n == header.content_nonce);
+        if committed {
+            self.header = header;
+            self.payload.generation = generation;
+            if let Some(dek) = new_dek {
+                self.dek = dek;
+            }
+        }
+        if result.is_ok() {
+            self.collect_removed();
+        }
+        (committed, result)
+    }
+
+    /// Elimina i file degli allegati rimossi da almeno 3 salvataggi: nessuna copia
+    /// `vault.bakN` li cita più. Un errore non blocca il salvataggio: si riprova al prossimo.
+    fn collect_removed(&mut self) {
+        let generation = self.payload.generation;
+        let dir = &self.dir;
+        self.payload.tombstones.retain(|t| {
+            if t.removed_at.saturating_add(BACKUP_COUNT) > generation {
+                return true;
+            }
+            match fs::remove_file(attachments::path_of(dir, &t.id)) {
+                Ok(()) => false,
+                Err(e) => e.kind() != io::ErrorKind::NotFound,
+            }
+        });
+    }
+
     /// Ricifra il contenuto con un nonce nuovo e lo salva in modo atomico.
     /// Non richiede la password e non riesegue Argon2.
     ///
@@ -233,13 +309,8 @@ impl UnlockedVault {
     /// `ModifiedOnDisk` se un altro programma ha cambiato il file; `TooLarge`; `Io`; `Rng`.
     pub fn save(&mut self) -> Result<(), VaultError> {
         self.ensure_not_modified()?;
-        let generation = self.next_generation()?;
-        let (header, file) = encrypt_file(&self.header, &self.dek, &self.payload, generation)?;
-        storage::write_atomic(&self.dir, &file)?;
-        // Lo stato in memoria cambia solo dopo una scrittura riuscita.
-        self.header = header;
-        self.payload.generation = generation;
-        Ok(())
+        let template = self.header.clone();
+        self.persist(&template, None).1
     }
 
     /// Cambia la password. Genera una nuova chiave dati, la cifra in ogni slot attivo
@@ -247,7 +318,8 @@ impl UnlockedVault {
     ///
     /// # Errors
     /// `WeakParams`, `UnsupportedSlot`, `WrongPasswordOrTampered` se `current` è errata,
-    /// `ModifiedOnDisk`, `Io`, `Rng`. In caso di errore nulla cambia, né su disco né in memoria.
+    /// `ModifiedOnDisk`, `Io`, `Rng`. Se l'errore arriva prima che il nuovo file sia al suo
+    /// posto, nulla cambia, né su disco né in memoria.
     pub fn change_password(
         &mut self,
         current: &Password,
@@ -274,18 +346,128 @@ impl UnlockedVault {
         let slot = new_password_slot(&self.header.vault_id, new, params, &new_dek)?;
         let mut template = self.header.clone();
         template.slots[usize::from(PASSWORD_SLOT_INDEX)] = Slot::Password(slot);
-
-        let generation = self.next_generation()?;
-        let (header, file) = encrypt_file(&template, &new_dek, &self.payload, generation)?;
-        storage::write_atomic(&self.dir, &file)?;
-        self.header = header;
-        self.dek = new_dek;
-        self.payload.generation = generation;
-        Ok(())
+        self.persist(&template, Some(new_dek)).1
     }
 
-    /// Chiude la cassaforte: azzera chiave dati e contenuto e rilascia il blocco.
-    /// Dopo `lock` il compilatore impedisce di usarla ancora. Anche il drop azzera.
+    /// Gli allegati nell'indice.
+    #[must_use]
+    pub fn attachments(&self) -> Vec<AttachmentInfo> {
+        self.payload
+            .attachments
+            .iter()
+            .map(|a| AttachmentInfo {
+                id: AttachmentId(a.id),
+                size: a.size,
+            })
+            .collect()
+    }
+
+    fn position(&self, id: AttachmentId) -> Result<usize, VaultError> {
+        self.payload
+            .attachments
+            .iter()
+            .position(|a| a.id == id.0)
+            .ok_or(VaultError::AttachmentNotFound)
+    }
+
+    /// Cifra i dati in un nuovo file allegato e salva `vault`: alla fine l'aggiunta è
+    /// definitiva. Salva anche eventuali modifiche ai record ancora in sospeso.
+    ///
+    /// # Errors
+    /// `TooLarge` oltre 64 MiB, `ModifiedOnDisk`, `Io`, `Rng`. Se il salvataggio di `vault`
+    /// fallisce prima di essere al suo posto, il file dell'allegato viene tolto.
+    pub fn add_attachment(&mut self, data: SecretBytes) -> Result<AttachmentId, VaultError> {
+        let size = data.expose().len();
+        if size > attachments::MAX_ATTACHMENT_LEN {
+            return Err(VaultError::TooLarge);
+        }
+        self.ensure_not_modified()?;
+        let id = crypto::random_array::<16>()?;
+        let key = crypto::random_key()?;
+        let path = attachments::write(&self.dir, &self.header.vault_id, &id, &key, data.expose())?;
+        drop(data);
+
+        self.payload.attachments.push(AttachmentEntry {
+            id,
+            key,
+            size: size as u64,
+        });
+        let template = self.header.clone();
+        let (committed, result) = self.persist(&template, None);
+        if !committed {
+            self.payload.attachments.pop();
+            // Nessun file `vault` lo cita: toglierlo non fa perdere dati.
+            let _ = fs::remove_file(&path);
+        }
+        result.map(|()| AttachmentId(id))
+    }
+
+    /// Legge e decifra un allegato.
+    ///
+    /// # Errors
+    /// `AttachmentNotFound`, `AttachmentMissing`, `AttachmentCorrupted`, `UnsupportedVersion`, `Io`.
+    pub fn read_attachment(&self, id: AttachmentId) -> Result<SecretBytes, VaultError> {
+        let entry = self
+            .payload
+            .attachments
+            .get(self.position(id)?)
+            .ok_or(VaultError::AttachmentNotFound)?;
+        attachments::read(
+            &self.dir,
+            &self.header.vault_id,
+            &entry.id,
+            &entry.key,
+            entry.size,
+        )
+    }
+
+    /// Toglie l'allegato dall'indice e salva. Il file resta su disco finché una copia
+    /// `vault.bakN` lo cita, poi viene eliminato da un salvataggio successivo (design §7.4).
+    ///
+    /// # Errors
+    /// `AttachmentNotFound`, `ModifiedOnDisk`, `Io`, `Rng`.
+    pub fn remove_attachment(&mut self, id: AttachmentId) -> Result<(), VaultError> {
+        let pos = self.position(id)?;
+        self.ensure_not_modified()?;
+        let generation = self.next_generation()?;
+        let entry = self.payload.attachments.remove(pos);
+        self.payload.tombstones.push(Tombstone {
+            id: id.0,
+            removed_at: generation,
+        });
+        let template = self.header.clone();
+        let (committed, result) = self.persist(&template, None);
+        if !committed {
+            self.payload.tombstones.pop();
+            self.payload.attachments.insert(pos, entry);
+        }
+        result
+    }
+
+    /// Numero di file in `allegati/` che l'indice non cita (design §7.4).
+    /// Non vengono mai cancellati in automatico.
+    ///
+    /// # Errors
+    /// `Io` se la cartella non si legge.
+    pub fn orphan_count(&self) -> Result<usize, VaultError> {
+        let known: HashSet<[u8; 16]> = self
+            .payload
+            .attachments
+            .iter()
+            .map(|a| a.id)
+            .chain(self.payload.tombstones.iter().map(|t| t.id))
+            .collect();
+        let listing = attachments::list(&self.dir)?;
+        Ok(listing
+            .attachments
+            .iter()
+            .filter(|id| !known.contains(*id))
+            .count())
+    }
+
+    /// Chiude la cassaforte: azzera chiave dati, chiavi degli allegati e contenuto,
+    /// e rilascia il blocco. Dopo `lock` il compilatore impedisce di usarla ancora.
+    /// Anche il drop azzera.
     pub fn lock(self) {
         drop(self);
     }
@@ -303,5 +485,24 @@ impl UnlockedVault {
 
     pub(crate) fn header_for_tests(&mut self) -> &mut Header {
         &mut self.header
+    }
+
+    pub(crate) fn tombstones_for_tests(&self) -> Vec<(AttachmentId, u64)> {
+        self.payload
+            .tombstones
+            .iter()
+            .map(|t| (AttachmentId(t.id), t.removed_at))
+            .collect()
+    }
+
+    pub(crate) fn vault_id_for_tests(&self) -> [u8; 16] {
+        self.header.vault_id
+    }
+}
+
+#[cfg(test)]
+impl AttachmentId {
+    pub(crate) fn bytes_for_tests(self) -> [u8; 16] {
+        self.0
     }
 }

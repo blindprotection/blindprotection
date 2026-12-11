@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+mod attachments;
 mod crypto;
 mod error;
 mod format;
@@ -28,7 +29,7 @@ mod tests;
 pub use error::VaultError;
 pub use kdf::KdfParams;
 pub use secret::{Password, SecretBytes};
-pub use vault::{UnlockedVault, create, unlock};
+pub use vault::{AttachmentId, AttachmentInfo, UnlockedVault, create, unlock};
 
 /// Versione del formato `.bpvault` scritta da questa build.
 pub const VAULT_FORMAT_VERSION: u16 = format::FORMAT_VERSION;
