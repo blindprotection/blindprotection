@@ -15,7 +15,7 @@ use crate::format::{self, HEADER_LEN, Header, PasswordSlot, Slot};
 use crate::kdf::{self, KdfParams};
 use crate::payload::{AttachmentEntry, Payload, Tombstone};
 use crate::secret::{Password, SecretBytes};
-use crate::storage;
+use crate::storage::{self, WriteOutcome};
 
 /// Indice dello slot password in v1.
 const PASSWORD_SLOT_INDEX: u8 = 0;
@@ -30,6 +30,22 @@ pub struct UnlockedVault {
     header: Header,
     dek: SecretKey,
     payload: Payload,
+    /// Un salvataggio ha avuto esito sconosciuto: niente più modifiche fino alla riapertura.
+    needs_reopen: bool,
+}
+
+/// Esito di un'operazione che ha salvato il file `vault`.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveOutcome {
+    /// Salvato e confermato su disco, copie comprese.
+    Saved,
+    /// Salvato: la modifica è attiva (per `change_password`, vale già la nuova password).
+    /// Però il sistema non ha confermato tutto: la sincronizzazione della cartella non è
+    /// riuscita, oppure le copie `vault.bakN` non sono state aggiornate. Uno spegnimento
+    /// improvviso potrebbe riportare alla versione precedente. L'interfaccia lo mostra come
+    /// avviso; il salvataggio successivo completa le copie.
+    SavedNotSynced,
 }
 
 impl fmt::Debug for UnlockedVault {
@@ -143,13 +159,22 @@ fn create_in(
     };
     let payload = Payload::new_empty();
     let (header, file) = encrypt_file(&template, &dek, &payload, payload.generation)?;
-    storage::write_atomic(dir, &file)?;
+    match storage::write_atomic(dir, &file, None, &header.content_nonce) {
+        WriteOutcome::Written { synced: true } => {}
+        WriteOutcome::NotWritten(e) => return Err(e),
+        // La cartella è nuova e la toglie `create`: meglio un errore che una cassaforte
+        // appena creata e non confermata su disco.
+        WriteOutcome::Written { synced: false } | WriteOutcome::Unknown => {
+            return Err(VaultError::Io(io::ErrorKind::Other));
+        }
+    }
     Ok(UnlockedVault {
         dir: dir.to_path_buf(),
         _lock: lock,
         header,
         dek,
         payload,
+        needs_reopen: false,
     })
 }
 
@@ -208,6 +233,7 @@ pub fn unlock(dir: &Path, password: &Password) -> Result<UnlockedVault, VaultErr
         header,
         dek,
         payload,
+        needs_reopen: false,
     })
 }
 
@@ -225,6 +251,26 @@ pub struct AttachmentInfo {
 /// Numero di salvataggi dopo i quali il file di un allegato rimosso non è più citato
 /// da nessuna copia `vault.bakN` (design §7.4).
 const BACKUP_COUNT: u64 = storage::BACKUPS.len() as u64;
+
+/// Risultato interno di [`UnlockedVault::persist`].
+enum Persisted {
+    /// Il nuovo `vault` è al suo posto.
+    Written(SaveOutcome),
+    /// Nulla è cambiato su disco.
+    NotWritten(VaultError),
+    /// Non si sa: la cassaforte va riaperta.
+    Unknown,
+}
+
+impl Persisted {
+    fn into_result(self) -> Result<SaveOutcome, VaultError> {
+        match self {
+            Self::Written(outcome) => Ok(outcome),
+            Self::NotWritten(e) => Err(e),
+            Self::Unknown => Err(VaultError::ReopenRequired),
+        }
+    }
+}
 
 impl UnlockedVault {
     /// I record della cassaforte (formato definito dalla fase 1).
@@ -246,6 +292,14 @@ impl UnlockedVault {
         }
     }
 
+    /// Controlli prima di ogni modifica su disco.
+    fn ensure_writable(&self) -> Result<(), VaultError> {
+        if self.needs_reopen {
+            return Err(VaultError::ReopenRequired);
+        }
+        self.ensure_not_modified()
+    }
+
     fn next_generation(&self) -> Result<u64, VaultError> {
         self.payload
             .generation
@@ -255,17 +309,12 @@ impl UnlockedVault {
 
     /// Cifra e scrive il file `vault` con la generazione successiva.
     ///
-    /// Restituisce anche se il nuovo file è al suo posto: può esserlo pure in caso di errore,
-    /// se l'errore arriva dopo il `rename` (fsync della cartella). In quel caso lo stato in
-    /// memoria segue comunque quello su disco.
-    fn persist(
-        &mut self,
-        template: &Header,
-        new_dek: Option<SecretKey>,
-    ) -> (bool, Result<(), VaultError>) {
+    /// Lo stato in memoria segue sempre quello su disco: cambia se e solo se il nuovo file
+    /// è al suo posto. Con esito sconosciuto la cassaforte va riaperta.
+    fn persist(&mut self, template: &Header, new_dek: Option<SecretKey>) -> Persisted {
         let generation = match self.next_generation() {
             Ok(g) => g,
-            Err(e) => return (false, Err(e)),
+            Err(e) => return Persisted::NotWritten(e),
         };
         let dek: &[u8; KEY_LEN] = match &new_dek {
             Some(key) => key,
@@ -273,22 +322,31 @@ impl UnlockedVault {
         };
         let (header, file) = match encrypt_file(template, dek, &self.payload, generation) {
             Ok(x) => x,
-            Err(e) => return (false, Err(e)),
+            Err(e) => return Persisted::NotWritten(e),
         };
-        let result = storage::write_atomic(&self.dir, &file);
-        let committed = result.is_ok()
-            || matches!(storage::disk_content_nonce(&self.dir), Ok(Some(n)) if n == header.content_nonce);
-        if committed {
-            self.header = header;
-            self.payload.generation = generation;
-            if let Some(dek) = new_dek {
-                self.dek = dek;
+        let current = self.header.content_nonce;
+        match storage::write_atomic(&self.dir, &file, Some(&current), &header.content_nonce) {
+            WriteOutcome::NotWritten(e) => Persisted::NotWritten(e),
+            WriteOutcome::Unknown => {
+                self.needs_reopen = true;
+                Persisted::Unknown
+            }
+            WriteOutcome::Written { synced } => {
+                self.header = header;
+                self.payload.generation = generation;
+                if let Some(dek) = new_dek {
+                    self.dek = dek;
+                }
+                if synced {
+                    // Solo con le copie ruotate e tutto sincronizzato si sa che nessuna
+                    // `vault.bakN` cita più i file da eliminare.
+                    self.collect_removed();
+                    Persisted::Written(SaveOutcome::Saved)
+                } else {
+                    Persisted::Written(SaveOutcome::SavedNotSynced)
+                }
             }
         }
-        if result.is_ok() {
-            self.collect_removed();
-        }
-        (committed, result)
     }
 
     /// Elimina i file degli allegati rimossi da almeno 3 salvataggi: nessuna copia
@@ -311,26 +369,32 @@ impl UnlockedVault {
     /// Non richiede la password e non riesegue Argon2.
     ///
     /// # Errors
-    /// `ModifiedOnDisk` se un altro programma ha cambiato il file; `TooLarge`; `Io`; `Rng`.
-    pub fn save(&mut self) -> Result<(), VaultError> {
-        self.ensure_not_modified()?;
+    /// `ModifiedOnDisk` se un altro programma ha cambiato il file; `ReopenRequired`;
+    /// `TooLarge`; `Io`; `Rng`. Con un errore, `vault` e copie sono quelli di prima.
+    pub fn save(&mut self) -> Result<SaveOutcome, VaultError> {
+        self.ensure_writable()?;
         let template = self.header.clone();
-        self.persist(&template, None).1
+        self.persist(&template, None).into_result()
     }
 
     /// Cambia la password. Genera una nuova chiave dati, la cifra in ogni slot attivo
     /// e salva. I file degli allegati non vengono toccati (design §5).
     ///
+    /// Se restituisce `Ok`, vale la nuova password; con un errore vale ancora la vecchia,
+    /// tranne con `ReopenRequired`, quando non si può sapere quale delle due vale.
+    ///
     /// # Errors
     /// `WeakParams`, `UnsupportedSlot`, `WrongPasswordOrTampered` se `current` è errata,
-    /// `ModifiedOnDisk`, `Io`, `Rng`. Se l'errore arriva prima che il nuovo file sia al suo
-    /// posto, nulla cambia, né su disco né in memoria.
+    /// `ModifiedOnDisk`, `ReopenRequired`, `Io`, `Rng`.
     pub fn change_password(
         &mut self,
         current: &Password,
         new: &Password,
         params: KdfParams,
-    ) -> Result<(), VaultError> {
+    ) -> Result<SaveOutcome, VaultError> {
+        if self.needs_reopen {
+            return Err(VaultError::ReopenRequired);
+        }
         if !params.is_within_bounds() {
             return Err(VaultError::WeakParams);
         }
@@ -345,13 +409,13 @@ impl UnlockedVault {
             return Err(VaultError::UnsupportedSlot);
         }
         open_password_slot(&self.header.vault_id, self.header.password_slot()?, current)?;
-        self.ensure_not_modified()?;
+        self.ensure_writable()?;
 
         let new_dek = crypto::random_key()?;
         let slot = new_password_slot(&self.header.vault_id, new, params, &new_dek)?;
         let mut template = self.header.clone();
         template.slots[usize::from(PASSWORD_SLOT_INDEX)] = Slot::Password(slot);
-        self.persist(&template, Some(new_dek)).1
+        self.persist(&template, Some(new_dek)).into_result()
     }
 
     /// Gli allegati nell'indice.
@@ -379,14 +443,18 @@ impl UnlockedVault {
     /// definitiva. Salva anche eventuali modifiche ai record ancora in sospeso.
     ///
     /// # Errors
-    /// `TooLarge` oltre 64 MiB, `ModifiedOnDisk`, `Io`, `Rng`. Se il salvataggio di `vault`
-    /// fallisce prima di essere al suo posto, il file dell'allegato viene tolto.
-    pub fn add_attachment(&mut self, data: SecretBytes) -> Result<AttachmentId, VaultError> {
+    /// `TooLarge` oltre 64 MiB, `ModifiedOnDisk`, `ReopenRequired`, `Io`, `Rng`. Con un
+    /// errore il file dell'allegato viene tolto, perché nessun `vault` lo cita; con
+    /// `ReopenRequired` resta, perché potrebbe essere citato.
+    pub fn add_attachment(
+        &mut self,
+        data: SecretBytes,
+    ) -> Result<(AttachmentId, SaveOutcome), VaultError> {
         let size = data.expose().len();
         if size > attachments::MAX_ATTACHMENT_LEN {
             return Err(VaultError::TooLarge);
         }
-        self.ensure_not_modified()?;
+        self.ensure_writable()?;
         let id = crypto::random_array::<16>()?;
         let key = crypto::random_key()?;
         let path = attachments::write(&self.dir, &self.header.vault_id, &id, &key, data.expose())?;
@@ -398,13 +466,20 @@ impl UnlockedVault {
             size: size as u64,
         });
         let template = self.header.clone();
-        let (committed, result) = self.persist(&template, None);
-        if !committed {
-            self.payload.attachments.pop();
-            // Nessun file `vault` lo cita: toglierlo non fa perdere dati.
-            let _ = fs::remove_file(&path);
+        match self.persist(&template, None) {
+            Persisted::Written(outcome) => Ok((AttachmentId(id), outcome)),
+            Persisted::NotWritten(e) => {
+                self.payload.attachments.pop();
+                // Nessun file `vault` lo cita: toglierlo non fa perdere dati.
+                let _ = fs::remove_file(&path);
+                Err(e)
+            }
+            Persisted::Unknown => {
+                // Forse il `vault` su disco lo cita già: non si cancella nulla.
+                self.payload.attachments.pop();
+                Err(VaultError::ReopenRequired)
+            }
         }
-        result.map(|()| AttachmentId(id))
     }
 
     /// Legge e decifra un allegato.
@@ -430,10 +505,10 @@ impl UnlockedVault {
     /// `vault.bakN` lo cita, poi viene eliminato da un salvataggio successivo (design §7.4).
     ///
     /// # Errors
-    /// `AttachmentNotFound`, `ModifiedOnDisk`, `Io`, `Rng`.
-    pub fn remove_attachment(&mut self, id: AttachmentId) -> Result<(), VaultError> {
+    /// `AttachmentNotFound`, `ModifiedOnDisk`, `ReopenRequired`, `Io`, `Rng`.
+    pub fn remove_attachment(&mut self, id: AttachmentId) -> Result<SaveOutcome, VaultError> {
         let pos = self.position(id)?;
-        self.ensure_not_modified()?;
+        self.ensure_writable()?;
         let generation = self.next_generation()?;
         let entry = self.payload.attachments.remove(pos);
         self.payload.tombstones.push(Tombstone {
@@ -441,12 +516,12 @@ impl UnlockedVault {
             removed_at: generation,
         });
         let template = self.header.clone();
-        let (committed, result) = self.persist(&template, None);
-        if !committed {
+        let persisted = self.persist(&template, None);
+        if !matches!(persisted, Persisted::Written(_)) {
             self.payload.tombstones.pop();
             self.payload.attachments.insert(pos, entry);
         }
-        result
+        persisted.into_result()
     }
 
     /// Numero di file in `allegati/` che l'indice non cita (design §7.4).

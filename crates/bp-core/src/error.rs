@@ -37,6 +37,9 @@ pub enum VaultError {
     AttachmentMissing,
     /// Il file dell'allegato è danneggiato, troncato o non appartiene a questa cassaforte.
     AttachmentCorrupted,
+    /// Non si sa se l'ultimo salvataggio è avvenuto: il file non si rilegge. La cassaforte
+    /// non accetta altre modifiche finché non viene chiusa e riaperta.
+    ReopenRequired,
     /// Dati oltre la dimensione massima consentita.
     TooLarge,
     /// Il generatore casuale del sistema operativo non ha risposto.
@@ -73,6 +76,10 @@ impl fmt::Display for VaultError {
             Self::AttachmentCorrupted => {
                 f.write_str("il file dell'allegato è danneggiato o è stato modificato")
             }
+            Self::ReopenRequired => f.write_str(
+                "non è stato possibile verificare il salvataggio: chiudi e riapri la cassaforte \
+                 (se stavi cambiando la password, prova sia la vecchia sia la nuova)",
+            ),
             Self::TooLarge => f.write_str("i dati sono troppo grandi per la cassaforte"),
             Self::Rng => f.write_str("il generatore di numeri casuali del sistema non ha risposto"),
         }

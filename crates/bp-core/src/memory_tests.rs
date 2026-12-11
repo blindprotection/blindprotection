@@ -23,7 +23,7 @@ use argon2::Block;
 
 use crate::crypto::{self, KEY_LEN};
 use crate::kdf::{self, KdfParams};
-use crate::{Password, SecretBytes, create, unlock};
+use crate::{Password, SaveOutcome, SecretBytes, create, unlock};
 
 struct Spy;
 
@@ -207,24 +207,27 @@ fn nessun_segreto_resta_nella_memoria_liberata() {
     // Record e allegati: dal quinto allegato il vettore dell'indice si rialloca.
     v.set_records(SecretBytes::new(RECORDS.to_vec()));
     for seed in 0..6 {
-        v.add_attachment(SecretBytes::new(data(seed))).unwrap();
+        let (_, esito) = v.add_attachment(SecretBytes::new(data(seed))).unwrap();
+        assert_eq!(esito, SaveOutcome::Saved);
         watch(&v.attachment_key_for_tests(usize::from(seed)));
     }
     let lettura = v.attachments()[3].id;
     drop(v.read_attachment(lettura).unwrap());
     let rimosso = v.attachments()[1].id;
-    v.remove_attachment(rimosso).unwrap();
+    assert_eq!(v.remove_attachment(rimosso), Ok(SaveOutcome::Saved));
     let ultimo = v.attachments()[4].id;
-    v.remove_attachment(ultimo).unwrap();
-    v.save().unwrap();
+    assert_eq!(v.remove_attachment(ultimo), Ok(SaveOutcome::Saved));
+    assert_eq!(v.save(), Ok(SaveOutcome::Saved));
 
     // Cambio della password: due esecuzioni di Argon2, nuova DEK.
-    v.change_password(
-        &Password::new(PASSWORD.to_owned()),
-        &Password::new(NEW_PASSWORD.to_owned()),
-        PARAMS,
-    )
-    .unwrap();
+    let esito = v
+        .change_password(
+            &Password::new(PASSWORD.to_owned()),
+            &Password::new(NEW_PASSWORD.to_owned()),
+            PARAMS,
+        )
+        .unwrap();
+    assert_eq!(esito, SaveOutcome::Saved);
     watch(&v.dek_for_tests());
     let kek = kdf::derive_kek(
         &Password::new(NEW_PASSWORD.to_owned()),

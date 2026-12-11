@@ -34,6 +34,8 @@ Famiglia.bpvault/            permessi 0700 (Unix)
 └── .lock                    tenuto bloccato (File::lock) finché la cassaforte è aperta
 ```
 
+Durante un salvataggio compaiono per poco anche `vault.tmp`, `vault.bak1.tmp` (§8) e `allegati/<id>.tmp` (§7.4). Se un'interruzione li lascia sul disco, il salvataggio o l'apertura successivi li riconoscono e li tolgono.
+
 Copiare la cartella significa fare una copia completa. Su macOS si può registrare `.bpvault` come "pacchetto", così il Finder la mostra come un unico file: è un dettaglio della fase 1.
 
 ## 3. Intestazione del file `vault` con la tabella degli slot
@@ -243,10 +245,25 @@ Su questi file system chi ha accesso al disco vede quindi quando è stato aggiun
 
 ## 8. Salvataggio atomico del file `vault`
 
-1. Si scrive `vault.tmp` (`create_new`, permessi 0600 su Unix), poi `fsync`.
-2. Si ruotano le copie: `bak2 → bak3`, `bak1 → bak2`, poi si copia `vault` in `bak1`.
-3. `rename(vault.tmp → vault)`, che è atomico, poi `fsync` della cartella.
-4. Si eliminano i file degli allegati rimossi da almeno 3 salvataggi (§7.4).
+1. Se è rimasto un `vault.bak1.tmp` da un salvataggio precedente: se è una copia del `vault` attuale (o è incompleto), quel salvataggio è fallito prima del `rename` e il file si toglie; se contiene un'altra versione, il `rename` era avvenuto e la rotazione si è fermata a metà, quindi la si completa (passo 6).
+2. Si scrive `vault.tmp` (`create_new`, permessi 0600 su Unix), poi `fsync`.
+3. Si copia `vault` in `vault.bak1.tmp` (`create_new`, 0600), poi `fsync`.
+4. `fsync` della cartella.
+5. `rename(vault.tmp → vault)`, che è atomico.
+6. Rotazione delle copie, con soli `rename`: `bak2 → bak3`, `bak1 → bak2`, `bak1.tmp → bak1`. Le copie scalano solo fino al primo posto libero; `bak3` esce solo se tutti e tre i posti sono occupati. Ogni `rename` libera il posto per il successivo, quindi dopo un'interruzione la rotazione riprende da dove si era fermata.
+7. `fsync` della cartella.
+8. Si eliminano i file degli allegati rimossi da almeno 3 salvataggi (§7.4), **solo se i passi 5–7 sono riusciti tutti**: solo allora si sa che nessuna `vault.bakN` li cita più.
+
+Fino al passo 4 le copie non si toccano: **un salvataggio fallito non perde nessuna copia**, e nessuna copia resta mai troncata, perché si scrive sempre su un file temporaneo e poi si rinomina.
+
+**Esiti.** `save`, `change_password`, `add_attachment` e `remove_attachment` restituiscono `SaveOutcome`:
+
+| Che cosa è successo | Esito | Stato in memoria |
+| --- | --- | --- |
+| tutto riuscito | `Ok(Saved)` | aggiornato |
+| errore nei passi 1–4, o `rename` fallito e `vault` riletto uguale a prima | errore (`Io`, …); `vault` e copie sono quelli di prima | invariato; `add_attachment` toglie il file appena scritto |
+| `rename` riuscito, poi errore nella rotazione o nell'`fsync`; oppure `rename` con errore ma `vault` riletto già nuovo | `Ok(SavedNotSynced)`: la modifica è attiva (con `change_password` vale già la nuova password), l'interfaccia mostra un avviso; il salvataggio successivo completa le copie | aggiornato; nessun file di allegato eliminato |
+| `rename` con errore e `vault` che non si rilegge | errore `ReopenRequired` | invariato; nessun file cancellato; ogni ulteriore modifica dà `ReopenRequired` finché la cassaforte non viene chiusa e riaperta |
 
 **Conflitti.** Il file `.lock` resta bloccato finché la cassaforte è aperta, quindi due istanze dell'app non possono aprirla insieme. Prima di sovrascrivere, `save` rilegge anche `nonce_contenuto` dal disco: se un programma esterno (per esempio un servizio di sincronizzazione) ha cambiato il file, restituisce `ModifiedOnDisk` invece di sovrascriverlo.
 
@@ -280,25 +297,35 @@ pub fn unlock(dir: &Path, password: &Password) -> Result<UnlockedVault, VaultErr
 impl UnlockedVault {
     pub fn records(&self) -> &SecretBytes;
     pub fn set_records(&mut self, data: SecretBytes);
-    /// Salva il file `vault` (record + indice). Non riesegue Argon2.
-    pub fn save(&mut self) -> Result<(), VaultError>;
+    /// Salva il file `vault` (record + indice). Non riesegue Argon2. Esiti: §8.
+    pub fn save(&mut self) -> Result<SaveOutcome, VaultError>;
 
     pub fn attachments(&self) -> Vec<AttachmentInfo>;
     /// Scrive il file cifrato e salva `vault`: alla fine l'aggiunta è definitiva.
     /// Salva anche eventuali modifiche ai record ancora in sospeso.
-    pub fn add_attachment(&mut self, data: SecretBytes) -> Result<AttachmentId, VaultError>;
+    pub fn add_attachment(&mut self, data: SecretBytes)
+        -> Result<(AttachmentId, SaveOutcome), VaultError>;
     pub fn read_attachment(&self, id: AttachmentId) -> Result<SecretBytes, VaultError>;
     /// Toglie l'allegato dall'indice e salva. Il file sparisce dopo 3 salvataggi.
-    pub fn remove_attachment(&mut self, id: AttachmentId) -> Result<(), VaultError>;
+    pub fn remove_attachment(&mut self, id: AttachmentId) -> Result<SaveOutcome, VaultError>;
     /// Numero di file in allegati/ che l'indice non cita (§7.4). Si eliminano solo
     /// con conferma dell'utente (API della fase 1).
     pub fn orphan_count(&self) -> Result<usize, VaultError>;
 
+    /// Con `Ok` vale la nuova password, con un errore la vecchia; con `ReopenRequired`
+    /// non si sa: l'interfaccia chiede di riaprire e di provare entrambe.
     pub fn change_password(&mut self, current: &Password, new: &Password,
-                           params: KdfParams) -> Result<(), VaultError>;
+                           params: KdfParams) -> Result<SaveOutcome, VaultError>;
 
     /// Chiude: consuma il valore, azzera DEK, chiavi degli allegati e record, rilascia il .lock.
     pub fn lock(self);
+}
+
+/// Esito di un salvataggio riuscito (§8).
+#[must_use]
+pub enum SaveOutcome {
+    Saved,          // salvato e confermato su disco, copie comprese
+    SavedNotSynced, // salvato, ma fsync o rotazione delle copie non riusciti: avviso nell'interfaccia
 }
 
 #[non_exhaustive]
@@ -318,6 +345,7 @@ pub enum VaultError {
     AttachmentNotFound,         // id assente dall'indice
     AttachmentMissing,          // nell'indice ma il file non c'è
     AttachmentCorrupted,
+    ReopenRequired,             // esito di un salvataggio sconosciuto: chiudere e riaprire (§8)
     TooLarge,                   // allegato > 64 MiB o vault > 64 MiB
     Rng,
 }
