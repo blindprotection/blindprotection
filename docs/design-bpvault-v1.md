@@ -103,10 +103,17 @@ Con una coppia di chiavi X25519 il problema sparisce:
 | ---: | ---: | --- |
 | 0 | 4 | tipo = 2, riservati = 0 |
 | 4 | 32 | chiave pubblica X25519 di recupero |
-| 36 | 80 | DEK sigillata: chiave effimera (32) + DEK cifrata (32) + tag (16) |
+| 36 | 32 | `enc`: chiave pubblica effimera di HPKE |
+| 68 | 48 | DEK cifrata (32) + tag (16) |
 | 116 | 12 | zeri |
 
-Lo schema esatto si sceglie nella fase 4, con le sue dipendenze da approvare: il "sealed box" di libsodium (crate `crypto_box`, di RustCrypto) oppure HPKE (RFC 9180). Entrambi producono 80 byte, quindi il layout regge in tutti e due i casi. Lo slot di recupero non ha dati associati propri, ma è comunque autenticato, perché il contenuto usa come AAD tutta l'intestazione (§6).
+**Schema preferito: HPKE (RFC 9180)**, modalità base, suite DHKEM(X25519, HKDF-SHA256) + HKDF-SHA256 + ChaCha20Poly1305. Le crate e la loro approvazione si decidono nella fase 4.
+
+- `info` = `"blind-protection/bpvault/v1/recovery"` ‖ vault_id ‖ indice dello slot (1 byte). Il sigillo è così legato a quella cassaforte e a quello slot: non si può copiare in un'altra cassaforte né spostare in un altro slot.
+- `aad` = i byte `0..36` dello slot (tipo, riservati, chiave pubblica).
+- In più il contenuto usa come AAD tutta l'intestazione (§6), quindi anche lo slot di recupero è autenticato due volte.
+
+Il "sealed box" di libsodium resta l'alternativa, con la stessa dimensione (80 byte), ma non permette né `info` né `aad`.
 
 **Compatibilità.** Una versione dell'app precedente alla fase 4 che trova uno slot di tipo 2:
 
@@ -115,8 +122,8 @@ Lo schema esatto si sceglie nella fase 4, con le sue dipendenze da approvare: il
 
 ## 5. `change_password`
 
-1. Verifica la password attuale: esegue di nuovo Argon2 e apre lo slot 0. Se fallisce, nulla cambia.
-2. Se esiste uno slot di un tipo che questa versione non sa aggiornare, si ferma con `UnsupportedSlot`.
+1. Se esiste uno slot di un tipo che questa versione non sa aggiornare, si ferma con `UnsupportedSlot` prima di qualsiasi calcolo.
+2. Verifica la password attuale: esegue di nuovo Argon2 e apre lo slot 0. Se fallisce, nulla cambia.
 3. Genera una nuova DEK, un nuovo salt e un nuovo nonce per lo slot 0, e ricava la nuova KEK dalla nuova password.
 4. Ricifra la nuova DEK in **ogni slot attivo**: lo slot 0 con la nuova KEK, gli slot di recupero (fase 4) con un nuovo sigillo verso la loro chiave pubblica.
 5. Ricifra il contenuto del file principale con la nuova DEK e lo salva in modo atomico (§8).
@@ -177,6 +184,7 @@ Esempio: 40 PDF da 2 MB ciascuno, cioè 80 MB di documenti. I tempi sono ordini 
 | 76 | n | XChaCha20-Poly1305(chiave dell'allegato, nonce, AAD = byte `0..76`) di: `u64 lunghezza reale` + dati + padding |
 
 - **Una sola cifratura per file, senza blocchi.** Con al massimo 64 MiB per allegato, il documento sta in memoria; per mostrarlo serve comunque intero, perché il PDF non deve mai finire in chiaro su disco. Se un giorno serviranno file più grandi, la cifratura a blocchi (STREAM) arriverà come `.bpatt` v2, senza cambiare il file `vault`.
+- Dopo la scrittura, le date di **modifica e di accesso** del file vengono impostate a un valore costante, 1° gennaio 2000 00:00:00 UTC, con `File::set_times` della libreria standard. Così non dicono quando il documento è stato aggiunto (§7.6).
 - I file sono **scritti una volta sola**: non vengono mai modificati. Modificare un documento vuol dire aggiungerne uno nuovo e rimuovere il vecchio. Così una chiave e un nonce non cifrano mai due contenuti diversi, e non esistono "versioni vecchie" di un allegato da rimettere al loro posto.
 - Scambiare due file, metterne uno di un'altra cassaforte o rinominarlo fa fallire la verifica, perché cambiano chiave e AAD (vault_id e id).
 
@@ -194,7 +202,7 @@ Se in futuro vorrai una "rotazione completa", che ricifra anche gli allegati, po
 
 ### 7.4 Salvataggio atomico con gli allegati
 
-- **Aggiunta** (`add_attachment`): si scrive `allegati/<id>.tmp`, poi `fsync`, `rename` in `<id>.bpatt` e `fsync` della cartella. Poi si salva `vault` con l'indice aggiornato (§8). L'operazione è definitiva quando la funzione ritorna.
+- **Aggiunta** (`add_attachment`): si scrive `allegati/<id>.tmp`, si impostano le date costanti, poi `fsync`, `rename` in `<id>.bpatt` e `fsync` della cartella. Poi si salva `vault` con l'indice aggiornato (§8). L'operazione è definitiva quando la funzione ritorna.
 - **Rimozione** (`remove_attachment`): l'allegato esce dall'indice e finisce tra i "rimossi", con la generazione corrente; poi si salva `vault`. **Il file resta su disco per altri 3 salvataggi**, perché le 3 copie `vault.bakN` lo citano ancora. Viene eliminato dal salvataggio successivo a quello.
 - **Interruzione a metà** (crash o batteria scarica):
 
@@ -220,9 +228,16 @@ Un orfano può nascere anche ripristinando a mano una copia vecchia. Per questo 
 | Contenuto, nomi dei documenti, tipi | nascosti | nascosti (i nomi dei file sono casuali) |
 | Numero di documenti | nascosto | **visibile** |
 | Dimensione di ogni documento | nascosta | **approssimativa**, con il padding Padmé (sotto) |
-| Quando è stato aggiunto un documento | nascosto | **visibile** (data del file) |
+| Quando è stato aggiunto un documento | nascosto | data di modifica costante, ma **la data di creazione resta visibile** su alcuni file system (vedi sotto) |
 | Dimensione totale | visibile, arrotondata | visibile, arrotondata |
 | Presenza di uno slot di recupero | visibile (tipo dello slot) | visibile (tipo dello slot) |
+
+**Date dei file.** Le date di modifica e di accesso dei `.bpatt` sono costanti (§7.2). Alcune date però un'app non le può cambiare:
+
+- la **data di creazione** (birth time) su APFS (macOS, iOS), NTFS (Windows) ed ext4, btrfs, f2fs (Linux, Android);
+- su Unix, la data dell'ultimo cambio dell'inode (`ctime`).
+
+Su questi file system chi ha accesso al disco vede quindi quando è stato aggiunto ciascun allegato.
 
 **Padding degli allegati: Padmé.** Arrotondare a 4 KiB non basta per i documenti. Un PDF standard (per esempio le condizioni di polizza di una certa compagnia) ha una dimensione esatta riconoscibile, e con precisione di 4 KiB si potrebbe indovinare di quale documento si tratta. Padmé è un arrotondamento pubblicato (Nikitin et al., PURBs, 2019) che spreca al massimo circa il 12 % e lascia trapelare pochissimo della dimensione reale. È solo aritmetica sulla lunghezza, non una primitiva crittografica. Minimo 4 KiB.
 
@@ -311,7 +326,29 @@ pub enum VaultError {
 
 Il guscio Tauri terrà `UnlockedVault` in uno stato protetto da `Mutex`. All'interfaccia arrivano solo i dati da mostrare, mai le chiavi.
 
-## 10. Test previsti (regola 6)
+Solo per il fuzzing, bp-core espone le funzioni di parsing dietro la feature `fuzzing` (§10.1). L'app non la attiva mai.
+
+### 9.1 Azzeramento della memoria
+
+| Dato | Dove sta | Come viene azzerato |
+| --- | --- | --- |
+| Password ricevuta | `Password(Zeroizing<String>)` | al drop |
+| Password normalizzata NFC | `Zeroizing<String>`, con capacità riservata in anticipo (3 × la lunghezza + 16), così non viene mai riallocata e non lascia copie in memoria liberata | al drop, subito dopo Argon2 |
+| KEK, DEK, chiavi degli allegati | `Zeroizing<[u8; 32]>` | al drop |
+| Memoria di lavoro di Argon2 (64 MiB) | interna alla crate `argon2` | feature `zeroize` di `argon2` |
+| Stato interno del cifrario | interno a `XChaCha20Poly1305` | feature `zeroize` di `chacha20poly1305` (azzera la chiave al drop) |
+| Testo in chiaro decifrato | il testo cifrato si copia in un `Zeroizing<Vec<u8>>` di capacità esatta e si decifra lì (*in place*, tag separato) | al drop |
+| Testo in chiaro da cifrare | si serializza in un `Zeroizing<Vec<u8>>` di capacità calcolata in anticipo, si cifra *in place* e poi si copia il solo testo cifrato | al drop |
+| Record e allegati aperti | `SecretBytes(Zeroizing<Vec<u8>>)` | al drop |
+
+Limiti, da dire apertamente:
+
+- Rust non garantisce che il compilatore non lasci copie temporanee in registri o sullo stack.
+- La crate `unicode-normalization` usa un piccolo buffer interno durante la normalizzazione, che non viene azzerato.
+- Il sistema operativo può scrivere la memoria su disco (swap, ibernazione). Bloccare la memoria con `mlock` richiederebbe codice `unsafe` o nuove dipendenze ed è fuori dalla v1.
+- La password passa prima dall'interfaccia web (§12).
+
+## 10. Test e fuzzing (regola 6)
 
 **File `vault`**
 
@@ -339,6 +376,22 @@ Il guscio Tauri terrà `UnlockedVault` in uno stato protetto da `Mutex`. All'int
 
 Nei test Argon2 usa parametri bassi, possibili solo con `#[cfg(test)]`. Per le cartelle temporanee niente `tempfile`: un nome casuale preso da `getrandom`.
 
+### 10.1 Fuzzing (fa parte del Gate A)
+
+- **Crate `fuzz/`**, fuori dal workspace di produzione: compare in `exclude` nel `Cargo.toml` principale e ha un `[workspace]` e un `Cargo.lock` propri. L'unica dipendenza è `libfuzzer-sys`, approvata solo per lo sviluppo, che non entra mai nell'app.
+- Si usa con `cargo +nightly fuzz run <target>`, perché cargo-fuzz richiede la toolchain nightly.
+- bp-core espone il parsing al fuzzer solo con la feature `fuzzing`, che l'app non attiva mai.
+
+| Target | Cosa riceve | Cosa controlla |
+| --- | --- | --- |
+| `header` | byte arbitrari come intestazione di `vault` | nessun panic; se il parsing riesce, riserializzare dà esattamente gli stessi 572 byte |
+| `payload` | byte arbitrari come testo in chiaro del contenuto | nessun panic; se il parsing riesce, riserializzare dà esattamente gli stessi byte |
+| `bpatt` (passo B) | byte arbitrari come file allegato | nessun panic; stessa verifica di andata e ritorno sull'intestazione |
+
+Tutti i target girano con `-rss_limit_mb=512`, così anche un'allocazione eccessiva conta come errore. Il corpus iniziale si genera dai file validi dei test.
+
+**Criterio per il Gate A:** in locale, ogni target gira **almeno un'ora senza errori**. In CI ogni push esegue 60 secondi per target, come controllo veloce.
+
 **Dipendenze di produzione**: `chacha20poly1305`, `argon2`, `getrandom`, `zeroize`, `unicode-normalization`, tutte approvate. Nella fase 4 servirà una dipendenza per X25519 (§4), da approvare allora.
 
 ## 11. Decisioni approvate
@@ -362,6 +415,9 @@ Revisione 2:
 
 - **Rollback.** Chi ha accesso al disco può rimettere al suo posto una versione precedente e valida di `vault`. Nella fase 1 l'app potrà ricordare, fuori dalla cassaforte, l'ultima generazione vista per ogni vault_id, e avvisare se torna indietro.
 - **Strada B.** Numero, dimensione approssimativa e data degli allegati sono visibili (§7.6).
+- **La password passa dall'interfaccia web.** Prima di arrivare al nucleo Rust la password esiste in JavaScript, dove le stringhe sono immutabili: non si possono azzerare e restano in memoria finché il garbage collector non le libera, a volte anche dopo. Anche il passaggio a Tauri (IPC) ne fa copie che non vengono azzerate. **Regola per la fase 1:**
+  - il campo password si svuota subito dopo l'invio;
+  - la password non entra mai nello stato di React (`useState`, context, store). Si legge dal campo con un `ref` al momento dell'invio e si passa direttamente al comando Tauri.
 - **Copie dopo `change_password`.** Le copie `bakN` restano apribili con la vecchia password finché non vengono eliminate (§7.5).
 - **Fase 4.** Rimuovere uno slot di recupero non toglie a chi ha la chiave privata l'accesso alle copie vecchie del file.
 - **Metadati del file system.** Il nome della cartella e le date dei file restano visibili.
@@ -374,3 +430,4 @@ Revisione 2:
 | --- | --- | --- |
 | 1 | 11/12/2026 | Prima proposta: un solo slot senza struttura, intestazione di 144 byte, file unico. |
 | 2 | 11/12/2026 | Tabella di 4 slot e vault_id (intestazione da 144 a 572 byte, +428); allegati in file separati; la cassaforte diventa una cartella. Approvata. |
+| 2.1 | 11/12/2026 | Senza cambiare il formato: fuzzing (§10.1), azzeramento della memoria (§9.1), HPKE come schema preferito per la fase 4, date costanti dei `.bpatt`, password in JavaScript tra i limiti (§12). |
