@@ -5,6 +5,7 @@ use zeroize::Zeroizing;
 
 use crate::crypto::{self, KEY_LEN, SecretKey};
 use crate::error::VaultError;
+use crate::faults::{self, Fault};
 use crate::secret::Password;
 
 /// Parametri di Argon2id.
@@ -32,7 +33,9 @@ impl Default for KdfParams {
 // Limiti accettati (design §4). Nei test i minimi sono più bassi, solo per la velocità:
 // il codice di produzione non può creare né aprire cassaforti con parametri così deboli.
 pub(crate) const MIN_M_COST_KIB: u32 = if cfg!(test) { 8 } else { 19_456 };
-pub(crate) const MAX_M_COST_KIB: u32 = 1_048_576;
+/// 256 MiB: ogni cassaforte v1 deve potersi aprire anche su un telefono. Il limite si può
+/// alzare in una versione futura, mai abbassare: renderebbe illeggibili cassaforti esistenti.
+pub(crate) const MAX_M_COST_KIB: u32 = 262_144;
 pub(crate) const MIN_T_COST: u32 = if cfg!(test) { 1 } else { 2 };
 pub(crate) const MAX_T_COST: u32 = 10;
 pub(crate) const MIN_P_COST: u32 = 1;
@@ -71,18 +74,24 @@ pub(crate) fn derive_kek(
     .map_err(|_| VaultError::WeakParams)?;
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, argon_params);
 
+    // Allocazione che può fallire senza interrompere il programma: su un dispositivo con
+    // poca memoria si restituisce `OutOfMemory`, non `WeakParams`.
     let blocks = argon.params().block_count();
     let mut memory: Zeroizing<Vec<Block>> = Zeroizing::new(Vec::new());
+    faults::fault(Fault::ArgonMemory).map_err(|_| VaultError::OutOfMemory)?;
     memory
         .try_reserve_exact(blocks)
-        .map_err(|_| VaultError::WeakParams)?;
+        .map_err(|_| VaultError::OutOfMemory)?;
     memory.resize(blocks, Block::new());
 
     let normalized = password.normalized();
     let mut kek = crypto::zeroed_key();
     argon
         .hash_password_into_with_memory(normalized.as_bytes(), salt, &mut kek[..], &mut memory[..])
-        .map_err(|_| VaultError::WeakParams)?;
+        .map_err(|e| match e {
+            argon2::Error::OutOfMemory => VaultError::OutOfMemory,
+            _ => VaultError::WeakParams,
+        })?;
     Ok(kek)
 }
 
@@ -149,6 +158,25 @@ mod tests {
                 Err(VaultError::WeakParams)
             );
         }
+    }
+
+    #[test]
+    fn massimo_256_mib() {
+        assert_eq!(MAX_M_COST_KIB, 256 * 1024);
+        let ok = KdfParams {
+            m_cost_kib: MAX_M_COST_KIB,
+            ..TEST
+        };
+        assert!(ok.is_within_bounds());
+    }
+
+    #[test]
+    fn memoria_insufficiente_non_e_weak_params() {
+        crate::faults::inject_faults(&[Fault::ArgonMemory]);
+        assert_eq!(
+            derive_kek(&Password::new("x".into()), &[0; 16], TEST),
+            Err(VaultError::OutOfMemory)
+        );
     }
 
     #[test]

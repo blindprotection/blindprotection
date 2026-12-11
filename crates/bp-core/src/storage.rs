@@ -6,6 +6,7 @@ use std::path::Path;
 
 use crate::crypto::NONCE_LEN;
 use crate::error::VaultError;
+use crate::faults::{Fault, fault};
 use crate::format::{CONTENT_NONCE_OFFSET, HEADER_LEN, MAX_VAULT_FILE_LEN};
 
 pub(crate) const VAULT_FILE: &str = "vault";
@@ -16,64 +17,6 @@ pub(crate) const BACKUPS: [&str; 3] = ["vault.bak1", "vault.bak2", "vault.bak3"]
 /// Copia della versione corrente, preparata prima del `rename` ed entrata in `vault.bak1`
 /// con la rotazione (design §8).
 pub(crate) const BACKUP_TMP: &str = "vault.bak1.tmp";
-
-/// Punti del salvataggio in cui i test simulano un errore (design §10). Nel codice di
-/// produzione [`fault`] non fa nulla.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u16)]
-pub(crate) enum Fault {
-    /// Scrittura di `vault.tmp`.
-    TmpWrite = 1,
-    /// Copia di `vault` in `vault.bak1.tmp`.
-    BackupCopy = 1 << 1,
-    /// Sincronizzazione della cartella prima del `rename`.
-    DirSyncBeforeRename = 1 << 2,
-    /// `rename` fallito: il file non si è spostato.
-    RenameFails = 1 << 3,
-    /// `rename` riuscito, ma segnalato come errore.
-    RenameFailsAfterMove = 1 << 4,
-    /// Rotazione: `vault.bak2` → `vault.bak3`.
-    RotateBak3 = 1 << 5,
-    /// Rotazione: `vault.bak1` → `vault.bak2`.
-    RotateBak2 = 1 << 6,
-    /// Rotazione: `vault.bak1.tmp` → `vault.bak1`.
-    RotateBak1 = 1 << 7,
-    /// Sincronizzazione della cartella dopo il `rename`.
-    DirSyncAfterRename = 1 << 8,
-    /// Rilettura di `vault` per capire se il `rename` è avvenuto.
-    ReadBack = 1 << 9,
-}
-
-#[cfg(test)]
-thread_local! {
-    static FAULTS: std::cell::Cell<u16> = const { std::cell::Cell::new(0) };
-}
-
-/// Programma gli errori simulati per il thread corrente: ognuno scatta una volta sola.
-#[cfg(test)]
-pub(crate) fn inject_faults(faults: &[Fault]) {
-    let bits = faults.iter().fold(0u16, |acc, f| acc | *f as u16);
-    FAULTS.with(|c| c.set(bits));
-}
-
-/// Errore simulato, solo nei test.
-fn fault(point: Fault) -> io::Result<()> {
-    #[cfg(test)]
-    {
-        let bit = point as u16;
-        let hit = FAULTS.with(|c| {
-            let bits = c.get();
-            c.set(bits & !bit);
-            bits & bit != 0
-        });
-        if hit {
-            return Err(io::Error::other("errore simulato"));
-        }
-    }
-    #[cfg(not(test))]
-    let _ = point;
-    Ok(())
-}
 
 /// Crea la cartella della cassaforte (0700) e `allegati/`. Non sovrascrive mai.
 pub(crate) fn create_vault_dir(dir: &Path) -> Result<(), VaultError> {
@@ -103,13 +46,45 @@ pub(crate) fn create_private(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
+/// Errore `not_regular` se `path` esiste ma non è un file regolare (FIFO, collegamento
+/// simbolico, cartella, dispositivo): aprirlo potrebbe bloccare o portare altrove.
+/// `Io(NotFound)` se non esiste. Non segue i collegamenti simbolici.
+pub(crate) fn ensure_regular(path: &Path, not_regular: VaultError) -> Result<(), VaultError> {
+    if fs::symlink_metadata(path)?.file_type().is_file() {
+        Ok(())
+    } else {
+        Err(not_regular)
+    }
+}
+
+/// Il controllo si ripete sul file aperto (`fstat`): se nel frattempo il percorso è stato
+/// sostituito con qualcosa che non è un file regolare, lo si rifiuta.
+fn ensure_opened_regular(file: &File, not_regular: VaultError) -> Result<(), VaultError> {
+    if file.metadata()?.file_type().is_file() {
+        Ok(())
+    } else {
+        Err(not_regular)
+    }
+}
+
+/// Apre in lettura un file che deve essere regolare (vedi [`ensure_regular`]).
+pub(crate) fn open_regular(path: &Path, not_regular: VaultError) -> Result<File, VaultError> {
+    ensure_regular(path, not_regular)?;
+    let file = File::open(path)?;
+    ensure_opened_regular(&file, not_regular)?;
+    Ok(file)
+}
+
 /// Prende il blocco esclusivo su `.lock`, tenuto finché il `File` restituito esiste.
 pub(crate) fn acquire_lock(dir: &Path) -> Result<File, VaultError> {
     let path = dir.join(LOCK_FILE);
     let file = match create_private(&path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            OpenOptions::new().write(true).open(&path)?
+            ensure_regular(&path, VaultError::NotAVault)?;
+            let f = OpenOptions::new().write(true).open(&path)?;
+            ensure_opened_regular(&f, VaultError::NotAVault)?;
+            f
         }
         Err(e) => return Err(e.into()),
     };
@@ -122,7 +97,7 @@ pub(crate) fn acquire_lock(dir: &Path) -> Result<File, VaultError> {
 
 /// Legge il file `vault`, rifiutando file oltre la dimensione massima prima di leggerli.
 pub(crate) fn read_vault_file(dir: &Path) -> Result<Vec<u8>, VaultError> {
-    let mut file = File::open(dir.join(VAULT_FILE))?;
+    let mut file = open_regular(&dir.join(VAULT_FILE), VaultError::NotAVault)?;
     let len = file.metadata()?.len();
     if len > MAX_VAULT_FILE_LEN as u64 {
         return Err(VaultError::TooLarge);
@@ -143,11 +118,12 @@ pub(crate) fn disk_content_nonce(dir: &Path) -> Result<Option<[u8; NONCE_LEN]>, 
     content_nonce_of(&dir.join(VAULT_FILE))
 }
 
+/// Come [`disk_content_nonce`] per un file qualsiasi; `None` anche se non è un file regolare.
 fn content_nonce_of(path: &Path) -> Result<Option<[u8; NONCE_LEN]>, VaultError> {
-    let mut file = match File::open(path) {
+    let mut file = match open_regular(path, VaultError::NotAVault) {
         Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
+        Err(VaultError::Io(io::ErrorKind::NotFound) | VaultError::NotAVault) => return Ok(None),
+        Err(e) => return Err(e),
     };
     let mut header = [0u8; HEADER_LEN];
     match file.read_exact(&mut header) {
@@ -174,6 +150,12 @@ fn exists(path: &Path) -> io::Result<bool> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
+}
+
+/// `fsync` della cartella che contiene una cassaforte appena creata.
+pub(crate) fn sync_parent(parent: &Path) -> io::Result<()> {
+    fault(Fault::ParentDirSync)?;
+    sync_dir(parent)
 }
 
 #[cfg(unix)]
@@ -277,7 +259,7 @@ fn prepare(dir: &Path, bytes: &[u8], current: Option<&[u8; NONCE_LEN]>) -> Resul
         let backup = dir.join(BACKUP_TMP);
         remove_if_exists(&backup)?;
         fault(Fault::BackupCopy)?;
-        let mut source = File::open(dir.join(VAULT_FILE))?;
+        let mut source = open_regular(&dir.join(VAULT_FILE), VaultError::ModifiedOnDisk)?;
         let mut copy = create_private(&backup)?;
         io::copy(&mut source, &mut copy)?;
         copy.sync_all()?;

@@ -1,6 +1,7 @@
 //! API pubblica della cassaforte (design §5, §8, §9).
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File};
 use std::io;
@@ -32,6 +33,9 @@ pub struct UnlockedVault {
     payload: Payload,
     /// Un salvataggio ha avuto esito sconosciuto: niente più modifiche fino alla riapertura.
     needs_reopen: bool,
+    /// Ci sono modifiche non ancora salvate, oppure l'ultimo salvataggio non è stato
+    /// confermato su disco: `save` deve scrivere. Altrimenti `save` non tocca nulla.
+    dirty: bool,
 }
 
 /// Esito di un'operazione che ha salvato il file `vault`.
@@ -121,33 +125,93 @@ fn encrypt_file(
 
 /// Crea una nuova cassaforte nella cartella `dir`, che non deve esistere.
 ///
+/// La cassaforte si costruisce in una cartella temporanea nascosta accanto a `dir`
+/// (`.<nome>.creazione-<casuale>`), completa e sincronizzata; poi un solo `rename` la
+/// mette al suo posto e si sincronizza la cartella che la contiene. Un'interruzione non
+/// lascia mai una cassaforte a metà al posto di `dir`. Il `rename` non sostituisce mai
+/// una cartella che contiene qualcosa.
+///
+/// Restituisce `SavedNotSynced` se la sincronizzazione della cartella che la contiene non
+/// è riuscita: la cassaforte esiste, ma uno spegnimento improvviso potrebbe farla sparire.
+///
 /// # Errors
 /// `AlreadyExists` se `dir` esiste già, `WeakParams` con parametri fuori dai limiti,
-/// `Io` o `Rng` se il sistema non risponde.
+/// `OutOfMemory`, `Io` o `Rng` se il sistema non risponde. Con un errore non resta nulla,
+/// né in `dir` né nella cartella temporanea; con `AlreadyOpen` (un'altra istanza ha aperto
+/// la cassaforte nell'istante tra il `rename` e il blocco) la cassaforte esiste.
 pub fn create(
     dir: &Path,
     password: &Password,
     params: KdfParams,
-) -> Result<UnlockedVault, VaultError> {
+) -> Result<(UnlockedVault, SaveOutcome), VaultError> {
     if !params.is_within_bounds() {
         return Err(VaultError::WeakParams);
     }
-    storage::create_vault_dir(dir)?;
-    let result = create_in(dir, password, params);
-    if result.is_err() {
-        // La cartella l'abbiamo appena creata noi ed è incompleta: si toglie, così
-        // un nuovo tentativo non trova `AlreadyExists`.
-        let _ = fs::remove_dir_all(dir);
+    match fs::symlink_metadata(dir) {
+        Ok(_) => return Err(VaultError::AlreadyExists),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
     }
-    result
+    let name = dir
+        .file_name()
+        .ok_or(VaultError::Io(io::ErrorKind::InvalidInput))?;
+    let parent = match dir.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let suffix: String = crypto::random_array::<8>()?
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let mut staging_name = OsString::from(".");
+    staging_name.push(name);
+    staging_name.push(format!(".creazione-{suffix}"));
+    let staging = parent.join(staging_name);
+
+    storage::create_vault_dir(&staging)?;
+    let (header, dek, payload) = match build_vault(&staging, password, params) {
+        Ok(parts) => parts,
+        Err(e) => {
+            // La cartella temporanea l'abbiamo creata noi: si toglie.
+            let _ = fs::remove_dir_all(&staging);
+            return Err(e);
+        }
+    };
+    if let Err(e) = fs::rename(&staging, dir) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(match e.kind() {
+            io::ErrorKind::AlreadyExists
+            | io::ErrorKind::DirectoryNotEmpty
+            | io::ErrorKind::NotADirectory => VaultError::AlreadyExists,
+            kind => VaultError::Io(kind),
+        });
+    }
+    let outcome = if storage::sync_parent(parent).is_ok() {
+        SaveOutcome::Saved
+    } else {
+        SaveOutcome::SavedNotSynced
+    };
+    // Il blocco si prende dopo il `rename`: su Windows una cartella con file aperti
+    // non si può rinominare.
+    let lock = storage::acquire_lock(dir)?;
+    let vault = UnlockedVault {
+        dir: dir.to_path_buf(),
+        _lock: lock,
+        header,
+        dek,
+        payload,
+        needs_reopen: false,
+        dirty: false,
+    };
+    Ok((vault, outcome))
 }
 
-fn create_in(
-    dir: &Path,
+/// Scrive una cassaforte vuota, completa e sincronizzata, nella cartella temporanea `staging`.
+fn build_vault(
+    staging: &Path,
     password: &Password,
     params: KdfParams,
-) -> Result<UnlockedVault, VaultError> {
-    let lock = storage::acquire_lock(dir)?;
+) -> Result<(Header, SecretKey, Payload), VaultError> {
     let vault_id = crypto::random_array::<16>()?;
     let dek = crypto::random_key()?;
     let slot = new_password_slot(&vault_id, password, params, &dek)?;
@@ -159,23 +223,14 @@ fn create_in(
     };
     let payload = Payload::new_empty();
     let (header, file) = encrypt_file(&template, &dek, &payload, payload.generation)?;
-    match storage::write_atomic(dir, &file, None, &header.content_nonce) {
-        WriteOutcome::Written { synced: true } => {}
-        WriteOutcome::NotWritten(e) => return Err(e),
-        // La cartella è nuova e la toglie `create`: meglio un errore che una cassaforte
-        // appena creata e non confermata su disco.
+    match storage::write_atomic(staging, &file, None, &header.content_nonce) {
+        WriteOutcome::Written { synced: true } => Ok((header, dek, payload)),
+        WriteOutcome::NotWritten(e) => Err(e),
+        // Nella cartella temporanea tutto deve essere confermato prima del `rename`.
         WriteOutcome::Written { synced: false } | WriteOutcome::Unknown => {
-            return Err(VaultError::Io(io::ErrorKind::Other));
+            Err(VaultError::Io(io::ErrorKind::Other))
         }
     }
-    Ok(UnlockedVault {
-        dir: dir.to_path_buf(),
-        _lock: lock,
-        header,
-        dek,
-        payload,
-        needs_reopen: false,
-    })
 }
 
 /// Apre la cassaforte nella cartella `dir`.
@@ -187,14 +242,16 @@ fn create_in(
 /// `AlreadyOpen`, `NotAVault`, `UnsupportedVersion`, `InvalidHeader`, `TooLarge`,
 /// `WrongPasswordOrTampered`, `Corrupted`, `Io`.
 pub fn unlock(dir: &Path, password: &Password) -> Result<UnlockedVault, VaultError> {
-    // Niente `.lock` in una cartella che non contiene una cassaforte.
-    fs::metadata(dir.join(storage::VAULT_FILE))?;
+    // Niente `.lock` in una cartella che non contiene una cassaforte. `vault` deve essere
+    // un file regolare: una FIFO bloccherebbe la lettura, un collegamento porterebbe altrove.
+    storage::ensure_regular(&dir.join(storage::VAULT_FILE), VaultError::NotAVault)?;
     let lock = storage::acquire_lock(dir)?;
     let file = storage::read_vault_file(dir)?;
     let header = Header::parse(&file)?;
     if file.len() as u64 != HEADER_LEN as u64 + header.content_len {
-        // Troncato o con byte in più.
-        return Err(VaultError::Corrupted);
+        // Troncato o con byte in più. La password non è ancora stata verificata, quindi
+        // non è `Corrupted` (che vuol dire "chiave dati giusta, contenuto non valido").
+        return Err(VaultError::InvalidHeader);
     }
 
     let dek = open_password_slot(&header.vault_id, header.password_slot()?, password)?;
@@ -234,6 +291,7 @@ pub fn unlock(dir: &Path, password: &Password) -> Result<UnlockedVault, VaultErr
         dek,
         payload,
         needs_reopen: false,
+        dirty: false,
     })
 }
 
@@ -282,6 +340,7 @@ impl UnlockedVault {
     /// Sostituisce i record. Diventano definitivi con [`UnlockedVault::save`].
     pub fn set_records(&mut self, data: SecretBytes) {
         self.payload.records = data;
+        self.dirty = true;
     }
 
     /// Errore `ModifiedOnDisk` se il file su disco non è quello aperto o salvato da noi.
@@ -334,6 +393,8 @@ impl UnlockedVault {
             WriteOutcome::Written { synced } => {
                 self.header = header;
                 self.payload.generation = generation;
+                // Un salvataggio non confermato va ripetuto: il prossimo `save` scrive.
+                self.dirty = !synced;
                 if let Some(dek) = new_dek {
                     self.dek = dek;
                 }
@@ -368,10 +429,19 @@ impl UnlockedVault {
     /// Ricifra il contenuto con un nonce nuovo e lo salva in modo atomico.
     /// Non richiede la password e non riesegue Argon2.
     ///
+    /// Senza modifiche dall'ultimo salvataggio confermato non scrive nulla e non ruota le
+    /// copie: con il salvataggio automatico le copie restano versioni diverse.
+    ///
     /// # Errors
     /// `ModifiedOnDisk` se un altro programma ha cambiato il file; `ReopenRequired`;
     /// `TooLarge`; `Io`; `Rng`. Con un errore, `vault` e copie sono quelli di prima.
     pub fn save(&mut self) -> Result<SaveOutcome, VaultError> {
+        if self.needs_reopen {
+            return Err(VaultError::ReopenRequired);
+        }
+        if !self.dirty {
+            return Ok(SaveOutcome::Saved);
+        }
         self.ensure_writable()?;
         let template = self.header.clone();
         self.persist(&template, None).into_result()
@@ -459,6 +529,16 @@ impl UnlockedVault {
         let key = crypto::random_key()?;
         let path = attachments::write(&self.dir, &self.header.vault_id, &id, &key, data.expose())?;
         drop(data);
+
+        #[cfg(test)]
+        if let Some(hook) = AFTER_ATTACHMENT_WRITE.with(std::cell::Cell::take) {
+            hook(&self.dir);
+        }
+        // Scrivere fino a 64 MiB richiede tempo: si ricontrolla subito prima di salvare.
+        if let Err(e) = self.ensure_not_modified() {
+            let _ = fs::remove_file(&path);
+            return Err(e);
+        }
 
         self.payload.attachments.push(AttachmentEntry {
             id,
@@ -563,7 +643,9 @@ impl UnlockedVault {
         self.payload.generation
     }
 
+    /// L'intestazione da modificare: il prossimo `save` la scrive.
     pub(crate) fn header_for_tests(&mut self) -> &mut Header {
+        self.dirty = true;
         &mut self.header
     }
 
@@ -594,6 +676,14 @@ impl UnlockedVault {
             .map(|s| s.salt)
             .unwrap_or_default()
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Eseguito da `add_attachment` dopo aver scritto il `.bpatt`, prima di salvare `vault`:
+    /// i test lo usano per simulare un altro programma che cambia il file in quell'istante.
+    pub(crate) static AFTER_ATTACHMENT_WRITE: std::cell::Cell<Option<fn(&Path)>> =
+        const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]

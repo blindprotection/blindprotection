@@ -36,6 +36,10 @@ Famiglia.bpvault/            permessi 0700 (Unix)
 
 Durante un salvataggio compaiono per poco anche `vault.tmp`, `vault.bak1.tmp` (§8) e `allegati/<id>.tmp` (§7.4). Se un'interruzione li lascia sul disco, il salvataggio o l'apertura successivi li riconoscono e li tolgono.
 
+**Creazione atomica.** `create` costruisce la cassaforte in una cartella nascosta accanto a quella finale, `.<nome>.creazione-<16 cifre esadecimali casuali>`: cartella (0700), `allegati/`, `vault` scritto e sincronizzato, `fsync` della cartella. Poi un solo `rename` la mette al suo posto, seguito da `fsync` della cartella che la contiene, e solo allora si prende il blocco su `.lock` (su Windows una cartella con file aperti non si può rinominare). Un'interruzione lascia quindi la cassaforte completa oppure nessuna cassaforte, mai una cartella a metà che non si apre e non si può ricreare. Se l'interruzione arriva prima del `rename`, resta la cartella nascosta: contiene una cassaforte vuota, con la password scelta, e si può cancellare. Se l'`fsync` della cartella che la contiene non riesce, `create` restituisce `SavedNotSynced` (§8): la cassaforte esiste, ma uno spegnimento improvviso potrebbe farla sparire.
+
+**Solo file regolari.** Prima di aprire `vault`, `.lock` e i `.bpatt`, bp-core controlla con `symlink_metadata` (che non segue i collegamenti) che siano file regolari, e ripete il controllo sul file aperto. Una FIFO bloccherebbe la lettura per sempre; un collegamento simbolico porterebbe a leggere o a bloccare un file fuori dalla cassaforte. Anche `allegati/` deve essere una cartella vera. Errori: `NotAVault` per `vault`, `.lock` e `allegati/`, `AttachmentCorrupted` per un `.bpatt`.
+
 Copiare la cartella significa fare una copia completa. Su macOS si può registrare `.bpvault` come "pacchetto", così il Finder la mostra come un unico file: è un dettaglio della fase 1.
 
 ## 3. Intestazione del file `vault` con la tabella degli slot
@@ -78,13 +82,15 @@ Ogni slot comincia con 4 byte: `tipo` (u8) più 3 byte riservati, che devono val
 | Offset nello slot | Byte | Campo |
 | ---: | ---: | --- |
 | 0 | 4 | tipo = 1, riservati = 0 |
-| 4 | 4 | m_cost in KiB, accettato tra 19 456 e 1 048 576 |
+| 4 | 4 | m_cost in KiB, accettato tra 19 456 e 262 144 |
 | 8 | 4 | t_cost, accettato tra 2 e 10 |
 | 12 | 4 | p_cost, accettato tra 1 e 4 |
 | 16 | 16 | salt |
 | 32 | 24 | nonce |
 | 56 | 48 | DEK cifrata (32 byte) + tag (16 byte) |
 | 104 | 24 | zeri |
+
+**Massimo di m_cost: 256 MiB.** Ogni cassaforte v1 deve potersi aprire anche su un telefono con poca memoria libera. Il limite vale da subito perché restringerlo dopo renderebbe illeggibili cassaforti già create; alzarlo in una versione futura, invece, non rompe nulla. Se un dispositivo non ha la memoria per Argon2, l'errore è `OutOfMemory`, distinto da `WeakParams`: la memoria si riserva con `try_reserve_exact`, che fallisce senza interrompere il programma.
 
 Dati associati (AAD) della DEK cifrata: i byte `0..28` dell'intestazione (magic, versione, flag, vault_id), poi l'indice dello slot (1 byte), poi i byte `0..56` dello slot. In v1 c'è **esattamente uno** slot password, sempre lo slot 0: così all'apertura Argon2 gira una volta sola.
 
@@ -241,6 +247,8 @@ Un orfano può nascere anche ripristinando a mano una copia vecchia. Per questo 
 
 Su questi file system chi ha accesso al disco vede quindi quando è stato aggiunto ciascun allegato.
 
+**Data di accesso su Linux e Android.** Dopo la scrittura la data di accesso è costante, ma ogni lettura la può aggiornare. Con l'opzione `relatime`, predefinita su Linux e Android, il sistema la aggiorna alla prima lettura dopo una modifica e poi al massimo una volta al giorno. Chi ha accesso al disco può quindi capire **quando un documento è stato aperto** l'ultima volta, almeno al giorno. Su macOS (APFS) e su Windows la data di accesso di norma non si aggiorna in lettura. Aprire i file con `O_NOATIME` eviterebbe l'aggiornamento su Linux, ma richiede codice specifico per piattaforma (e funziona solo se il processo è proprietario del file): lo valuteremo con l'app Android.
+
 **Padding degli allegati: Padmé.** Arrotondare a 4 KiB non basta per i documenti. Un PDF standard (per esempio le condizioni di polizza di una certa compagnia) ha una dimensione esatta riconoscibile, e con precisione di 4 KiB si potrebbe indovinare di quale documento si tratta. Padmé è un arrotondamento pubblicato (Nikitin et al., PURBs, 2019) che spreca al massimo circa il 12 % e lascia trapelare pochissimo della dimensione reale. È solo aritmetica sulla lunghezza, non una primitiva crittografica. Minimo 4 KiB.
 
 ## 8. Salvataggio atomico del file `vault`
@@ -256,6 +264,8 @@ Su questi file system chi ha accesso al disco vede quindi quando è stato aggiun
 
 Fino al passo 4 le copie non si toccano: **un salvataggio fallito non perde nessuna copia**, e nessuna copia resta mai troncata, perché si scrive sempre su un file temporaneo e poi si rinomina.
 
+**Solo se c'è qualcosa da salvare.** `UnlockedVault` tiene un indicatore di modifica: lo accendono `set_records` e un salvataggio che finisce con `SavedNotSynced`, lo spegne un salvataggio confermato su disco. `save` senza modifiche restituisce `Ok(Saved)` senza scrivere e senza ruotare le copie: con il salvataggio automatico dell'interfaccia, le tre copie restano tre versioni diverse invece di diventare tre copie dello stesso contenuto. `add_attachment`, `remove_attachment` e `change_password` salvano sempre.
+
 **Esiti.** `save`, `change_password`, `add_attachment` e `remove_attachment` restituiscono `SaveOutcome`:
 
 | Che cosa è successo | Esito | Stato in memoria |
@@ -265,7 +275,7 @@ Fino al passo 4 le copie non si toccano: **un salvataggio fallito non perde ness
 | `rename` riuscito, poi errore nella rotazione o nell'`fsync`; oppure `rename` con errore ma `vault` riletto già nuovo | `Ok(SavedNotSynced)`: la modifica è attiva (con `change_password` vale già la nuova password), l'interfaccia mostra un avviso; il salvataggio successivo completa le copie | aggiornato; nessun file di allegato eliminato |
 | `rename` con errore e `vault` che non si rilegge | errore `ReopenRequired` | invariato; nessun file cancellato; ogni ulteriore modifica dà `ReopenRequired` finché la cassaforte non viene chiusa e riaperta |
 
-**Conflitti.** Il file `.lock` resta bloccato finché la cassaforte è aperta, quindi due istanze dell'app non possono aprirla insieme. Prima di sovrascrivere, `save` rilegge anche `nonce_contenuto` dal disco: se un programma esterno (per esempio un servizio di sincronizzazione) ha cambiato il file, restituisce `ModifiedOnDisk` invece di sovrascriverlo.
+**Conflitti.** Il file `.lock` resta bloccato finché la cassaforte è aperta, quindi due istanze dell'app non possono aprirla insieme. Prima di sovrascrivere, `save` rilegge anche `nonce_contenuto` dal disco: se un programma esterno (per esempio un servizio di sincronizzazione) ha cambiato il file, restituisce `ModifiedOnDisk` invece di sovrascriverlo. `add_attachment` fa il controllo due volte: prima di scrivere l'allegato e di nuovo subito prima di salvare `vault`, perché scrivere fino a 64 MiB richiede tempo; se il file è cambiato nel frattempo, toglie l'allegato appena scritto.
 
 ## 9. API pubblica
 
@@ -290,14 +300,17 @@ pub struct AttachmentInfo { pub id: AttachmentId, pub size: u64 }
 /// Cassaforte aperta. Nessun Clone; Debug non mostra dati. Tiene il .lock finché esiste.
 pub struct UnlockedVault { /* … */ }
 
-/// Crea la cartella della cassaforte. Errore AlreadyExists se esiste già: non sovrascrive mai.
-pub fn create(dir: &Path, password: &Password, params: KdfParams) -> Result<UnlockedVault, VaultError>;
+/// Crea la cassaforte in modo atomico (§2). Errore AlreadyExists se `dir` esiste già: non
+/// sovrascrive mai. SavedNotSynced se l'fsync della cartella che la contiene non riesce.
+pub fn create(dir: &Path, password: &Password, params: KdfParams)
+    -> Result<(UnlockedVault, SaveOutcome), VaultError>;
 pub fn unlock(dir: &Path, password: &Password) -> Result<UnlockedVault, VaultError>;
 
 impl UnlockedVault {
     pub fn records(&self) -> &SecretBytes;
     pub fn set_records(&mut self, data: SecretBytes);
-    /// Salva il file `vault` (record + indice). Non riesegue Argon2. Esiti: §8.
+    /// Salva il file `vault` (record + indice). Non riesegue Argon2. Senza modifiche
+    /// non scrive nulla. Esiti: §8.
     pub fn save(&mut self) -> Result<SaveOutcome, VaultError>;
 
     pub fn attachments(&self) -> Vec<AttachmentInfo>;
@@ -335,12 +348,14 @@ pub enum VaultError {
     AlreadyExists,
     NotAVault,
     UnsupportedVersion(u16),
-    InvalidHeader,              // flag, slot, limiti, lunghezze, padding
+    InvalidHeader,              // flag, slot, limiti, lunghezza del file: tutto ciò che si
+                                // controlla prima di verificare la password
     WrongPasswordOrTampered,    // tag dello slot non valido: indistinguibili per costruzione
     Corrupted,                  // DEK giusta ma contenuto non autentico o troncato
     ModifiedOnDisk,
     AlreadyOpen,                // .lock tenuto da un'altra istanza
-    WeakParams,
+    WeakParams,                 // parametri di Argon2id fuori dai limiti (§4)
+    OutOfMemory,                // memoria insufficiente per Argon2id su questo dispositivo
     UnsupportedSlot,            // change_password con uno slot che questa versione non sa aggiornare
     AttachmentNotFound,         // id assente dall'indice
     AttachmentMissing,          // nell'indice ma il file non c'è
@@ -386,14 +401,18 @@ Limiti, da dire apertamente:
 - Password sbagliata → `WrongPasswordOrTampered`. Password con "è" scritta in forma composta e in forma scomposta → stessa cassaforte (NFC).
 - **Ogni byte** dei 572 dell'intestazione alterato, uno alla volta → errore, mai un'apertura riuscita.
 - Contenuto cifrato alterato (primo byte, ultimo, tag, a campione) → `Corrupted`.
-- File troncato a ogni lunghezza tra 0 e 572 e a campione oltre → errore. Byte aggiunti in coda → errore.
-- Versione 2, flag ≠ 0, m_cost enorme → errore immediato, senza eseguire Argon2.
+- File troncato a ogni lunghezza tra 0 e 572 e a campione oltre → `NotAVault` sotto gli 8 byte, poi `InvalidHeader`, con la password giusta e con quella sbagliata. Byte aggiunti in coda → `InvalidHeader`.
+- Versione 2, flag ≠ 0, m_cost oltre 256 MiB → errore immediato, senza eseguire Argon2.
+- Memoria per Argon2 non disponibile (errore simulato) → `OutOfMemory`, in apertura e in `change_password`.
 - Slot: slot 0 non di tipo password, slot vuoto con byte ≠ 0, tipo sconosciuto, byte riservati ≠ 0 → `InvalidHeader`.
 - Slot di tipo 2 presente (costruito nel test): l'apertura e `save` funzionano e lo slot resta identico byte per byte; `change_password` restituisce `UnsupportedSlot` e lascia tutto invariato.
 - `change_password`: la vecchia password non apre più; la DEK è cambiata (la vecchia `bak1` non si apre con la nuova password); gli allegati si leggono ancora e i loro file non sono cambiati.
 - Due `save` consecutivi producono nonce diversi e la generazione aumenta.
 - Atomicità: con un `.tmp` rimasto o un errore simulato, il `vault` originale resta apribile. Dopo 4 salvataggi esistono esattamente 3 copie.
-- `AlreadyOpen` con due aperture insieme; `ModifiedOnDisk` se il file cambia tra apertura e salvataggio.
+- `AlreadyOpen` con due aperture insieme; `ModifiedOnDisk` se il file cambia tra apertura e salvataggio, e in `add_attachment` se cambia mentre si scrive l'allegato (il file scritto viene tolto).
+- `save` senza modifiche non cambia nessun file; dopo un `SavedNotSynced` il `save` successivo riscrive.
+- `create` interrotto da un errore simulato non lascia nulla, né la cassaforte né la cartella temporanea, e un nuovo tentativo riesce. `fsync` della cartella madre fallito → `SavedNotSynced`, cassaforte apribile.
+- `vault`, `.lock` e `.bpatt` sostituiti da un collegamento simbolico, una cartella o una FIFO → errore immediato, senza seguire il collegamento e senza bloccarsi; `allegati/` sostituita da un collegamento → errore, nessun file scritto altrove. Le FIFO si provano in un binario di test separato (`tests/file_speciali.rs`), perché crearle richiede di lanciare `mkfifo`.
 
 **Allegati**
 
@@ -461,3 +480,4 @@ Revisione 2:
 | 1 | 11/12/2026 | Prima proposta: un solo slot senza struttura, intestazione di 144 byte, file unico. |
 | 2 | 11/12/2026 | Tabella di 4 slot e vault_id (intestazione da 144 a 572 byte, +428); allegati in file separati; la cassaforte diventa una cartella. Approvata. |
 | 2.1 | 11/12/2026 | Senza cambiare il formato: fuzzing (§10.1), azzeramento della memoria (§9.1), HPKE come schema preferito per la fase 4, date costanti dei `.bpatt`, password in JavaScript tra i limiti (§12). |
+| 2.2 | 11/12/2026 | Correzioni dopo la revisione indipendente. Memoria di Argon2 e chiavi in `Box` azzerati (§9.1); esiti dei salvataggi e copie mai perse (§8); creazione atomica e solo file regolari (§2); massimo di m_cost a 256 MiB (§4, unica modifica che restringe il formato); `OutOfMemory`; `save` senza modifiche non scrive; data di accesso su Linux e Android (§7.6). |

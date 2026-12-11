@@ -23,6 +23,13 @@ fn pw(s: &str) -> Password {
     Password::new(s.to_owned())
 }
 
+/// Crea una cassaforte con i parametri dei test e verifica che sia confermata su disco.
+fn nuova(dir: &Path, password: &Password) -> UnlockedVault {
+    let (v, esito) = create(dir, password, PARAMS).unwrap();
+    assert_eq!(esito, SaveOutcome::Saved);
+    v
+}
+
 /// Cartella temporanea con nome casuale, rimossa alla fine del test.
 struct Tmp {
     root: PathBuf,
@@ -69,10 +76,19 @@ fn write(dir: &Path, bytes: &[u8]) {
 
 /// Crea una cassaforte con alcuni record, la salva e la chiude.
 fn vault_with(dir: &Path, records: &[u8]) {
-    let mut v = create(dir, &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(dir, &pw(PASSWORD));
     v.set_records(SecretBytes::new(records.to_vec()));
     assert_eq!(v.save(), Ok(SaveOutcome::Saved));
     v.lock();
+}
+
+/// Cambia i record e salva: senza modifiche `save` non scrive.
+fn modifica_e_salva(v: &mut UnlockedVault) {
+    let g = v.generation_for_tests();
+    v.set_records(SecretBytes::new(
+        format!("generazione {}", g + 1).into_bytes(),
+    ));
+    assert_eq!(v.save(), Ok(SaveOutcome::Saved));
 }
 
 fn records_of(v: &UnlockedVault) -> Vec<u8> {
@@ -84,7 +100,7 @@ fn records_of(v: &UnlockedVault) -> Vec<u8> {
 #[test]
 fn crea_e_riapre_una_cassaforte_vuota() {
     let t = Tmp::new();
-    create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap().lock();
+    nuova(&t.vault(), &pw(PASSWORD)).lock();
     let v = unlock(&t.vault(), &pw(PASSWORD)).unwrap();
     assert!(v.records().expose().is_empty());
     assert_eq!(v.generation_for_tests(), 0);
@@ -94,7 +110,7 @@ fn crea_e_riapre_una_cassaforte_vuota() {
 #[test]
 fn record_di_varie_dimensioni() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
     for size in [0usize, 1, 4096 - 34, 4096 - 33, 4096, 100_000] {
         let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
         v.set_records(SecretBytes::new(data.clone()));
@@ -108,7 +124,7 @@ fn record_di_varie_dimensioni() {
 #[test]
 fn il_padding_nasconde_la_dimensione_dei_record() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
     v.set_records(SecretBytes::new(vec![1]));
     assert_eq!(v.save(), Ok(SaveOutcome::Saved));
     let piccolo = read(&t.vault()).len();
@@ -122,9 +138,7 @@ fn il_padding_nasconde_la_dimensione_dei_record() {
 #[test]
 fn la_password_normalizzata_apre_la_stessa_cassaforte() {
     let t = Tmp::new();
-    create(&t.vault(), &pw("caff\u{e8} amaro"), PARAMS)
-        .unwrap()
-        .lock();
+    nuova(&t.vault(), &pw("caff\u{e8} amaro")).lock();
     unlock(&t.vault(), &pw("caffe\u{300} amaro")).unwrap();
 }
 
@@ -217,10 +231,19 @@ fn file_troncato_a_ogni_lunghezza_dell_intestazione_e_oltre() {
     ]);
     for len in lunghezze {
         write(&t.vault(), &originale[..len]);
-        let r = unlock(&t.vault(), &pw(PASSWORD));
-        assert!(r.is_err(), "lunghezza {len} accettata");
-        if len < 8 {
-            assert_eq!(r.err(), Some(VaultError::NotAVault));
+        // Con la password giusta o sbagliata, l'errore è lo stesso: la password non è
+        // ancora stata verificata, quindi non può essere `Corrupted` (revisione, punto 7).
+        for password in [PASSWORD, "sbagliata"] {
+            let atteso = if len < 8 {
+                VaultError::NotAVault
+            } else {
+                VaultError::InvalidHeader
+            };
+            assert_eq!(
+                unlock(&t.vault(), &pw(password)).err(),
+                Some(atteso),
+                "lunghezza {len}"
+            );
         }
     }
 }
@@ -234,13 +257,13 @@ fn byte_aggiunti_in_coda() {
     write(&t.vault(), &b);
     assert_eq!(
         unlock(&t.vault(), &pw(PASSWORD)).err(),
-        Some(VaultError::Corrupted)
+        Some(VaultError::InvalidHeader)
     );
     b.extend_from_slice(&[0; 4095]);
     write(&t.vault(), &b);
     assert_eq!(
         unlock(&t.vault(), &pw(PASSWORD)).err(),
-        Some(VaultError::Corrupted)
+        Some(VaultError::InvalidHeader)
     );
 }
 
@@ -329,7 +352,7 @@ fn slot_di_recupero_finto() -> [u8; SLOT_LEN] {
 #[test]
 fn slot_di_recupero_conservato_e_change_password_rifiutato() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
     v.set_records(SecretBytes::new(b"dati".to_vec()));
     let raw = slot_di_recupero_finto();
     v.header_for_tests().slots[1] = Slot::Recovery(Box::new(raw));
@@ -356,7 +379,7 @@ fn slot_di_recupero_conservato_e_change_password_rifiutato() {
 #[test]
 fn lo_slot_di_recupero_e_autenticato_dal_contenuto() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
     v.header_for_tests().slots[1] = Slot::Recovery(Box::new(slot_di_recupero_finto()));
     assert_eq!(v.save(), Ok(SaveOutcome::Saved));
     v.lock();
@@ -374,7 +397,7 @@ fn lo_slot_di_recupero_e_autenticato_dal_contenuto() {
 #[test]
 fn change_password_cambia_password_e_chiave_dati() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
     v.set_records(SecretBytes::new(b"conto corrente".to_vec()));
     assert_eq!(v.save(), Ok(SaveOutcome::Saved));
     let dek_prima = v.dek_for_tests();
@@ -412,7 +435,7 @@ fn change_password_cambia_password_e_chiave_dati() {
 #[test]
 fn change_password_con_password_attuale_sbagliata_non_cambia_nulla() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
     let dek = v.dek_for_tests();
     let file = read(&t.vault());
     assert_eq!(
@@ -430,7 +453,7 @@ fn change_password_con_password_attuale_sbagliata_non_cambia_nulla() {
 #[test]
 fn change_password_con_parametri_deboli() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
     let file = read(&t.vault());
     let deboli = KdfParams {
         m_cost_kib: 4,
@@ -452,10 +475,10 @@ fn content_nonce(file: &[u8]) -> [u8; 24] {
 #[test]
 fn ogni_salvataggio_usa_un_nonce_nuovo_e_aumenta_la_generazione() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
     let mut visti = vec![content_nonce(&read(&t.vault()))];
     for atteso in 1..=5u64 {
-        assert_eq!(v.save(), Ok(SaveOutcome::Saved));
+        modifica_e_salva(&mut v);
         assert_eq!(v.generation_for_tests(), atteso);
         let n = content_nonce(&read(&t.vault()));
         assert!(!visti.contains(&n));
@@ -473,7 +496,7 @@ fn ogni_salvataggio_usa_un_nonce_nuovo_e_aumenta_la_generazione() {
 #[test]
 fn tre_copie_con_le_versioni_precedenti() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
     for i in 1..=4u8 {
         v.set_records(SecretBytes::new(vec![b'0' + i]));
         assert_eq!(v.save(), Ok(SaveOutcome::Saved));
@@ -494,7 +517,7 @@ fn un_tmp_rimasto_da_un_interruzione_non_disturba() {
     fs::write(t.vault().join(TMP_FILE), b"scrittura interrotta").unwrap();
     let mut v = unlock(&t.vault(), &pw(PASSWORD)).unwrap();
     assert_eq!(records_of(&v), b"dati");
-    assert_eq!(v.save(), Ok(SaveOutcome::Saved));
+    modifica_e_salva(&mut v);
     assert!(!t.vault().join(TMP_FILE).exists());
 }
 
@@ -522,7 +545,7 @@ fn un_errore_durante_il_salvataggio_lascia_intatto_il_file() {
 #[test]
 fn una_sola_apertura_alla_volta() {
     let t = Tmp::new();
-    let v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let v = nuova(&t.vault(), &pw(PASSWORD));
     assert_eq!(
         unlock(&t.vault(), &pw(PASSWORD)).err(),
         Some(VaultError::AlreadyOpen)
@@ -542,10 +565,11 @@ fn modifica_esterna_rilevata() {
     let t = Tmp::new();
     vault_with(&t.vault(), b"uno");
     let mut v = unlock(&t.vault(), &pw(PASSWORD)).unwrap();
-    assert_eq!(v.save(), Ok(SaveOutcome::Saved));
+    modifica_e_salva(&mut v);
     // Un altro programma rimette al suo posto una versione precedente.
     let bak = fs::read(t.vault().join(BACKUPS[0])).unwrap();
     write(&t.vault(), &bak);
+    v.set_records(SecretBytes::new(b"due".to_vec()));
     assert_eq!(v.save().err(), Some(VaultError::ModifiedOnDisk));
     assert_eq!(
         v.change_password(&pw(PASSWORD), &pw("nuova"), PARAMS).err(),
@@ -632,7 +656,7 @@ const VETTORE_RECORD: &[u8] = b"Blind Protection: vettore di prova del formato v
 #[ignore = "rigenera il vettore di prova fisso"]
 fn genera_vettore_di_prova() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(VETTORE_PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(VETTORE_PASSWORD));
     v.set_records(SecretBytes::new(VETTORE_RECORD.to_vec()));
     assert_eq!(v.save(), Ok(SaveOutcome::Saved));
     v.lock();
@@ -723,7 +747,7 @@ fn ogni_copia_trova_i_suoi_allegati(t: &Tmp, dir: &Path) -> usize {
 #[test]
 fn allegati_andata_e_ritorno() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
     // Confini di Padmé: `b - 8` byte riempiono esattamente il blocco, `b - 7` passano al successivo.
     let b = attachments::padded_body_len(5000).unwrap();
     assert_eq!(b, 5120);
@@ -756,7 +780,7 @@ fn allegati_andata_e_ritorno() {
 #[test]
 fn allegato_al_limite_dei_64_mib() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
     assert_eq!(
         v.add_attachment(SecretBytes::new(vec![7; MAX_ATTACHMENT_LEN + 1]))
             .err(),
@@ -772,7 +796,7 @@ fn allegato_al_limite_dei_64_mib() {
 #[test]
 fn stesso_contenuto_file_diversi() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
     let a = aggiungi(&mut v, dati(3000, 1));
     let b = aggiungi(&mut v, dati(3000, 1));
     assert_ne!(a, b);
@@ -785,7 +809,7 @@ fn stesso_contenuto_file_diversi() {
 #[test]
 fn ogni_byte_di_un_allegato_alterato_viene_rifiutato() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
     let id = aggiungi(&mut v, dati(3000, 9));
     let path = bpatt(&t.vault(), id);
     let originale = fs::read(&path).unwrap();
@@ -814,7 +838,7 @@ fn ogni_byte_di_un_allegato_alterato_viene_rifiutato() {
 #[test]
 fn allegato_troncato_o_allungato() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
     let id = aggiungi(&mut v, dati(3000, 2));
     let path = bpatt(&t.vault(), id);
     let originale = fs::read(&path).unwrap();
@@ -841,7 +865,7 @@ fn allegato_troncato_o_allungato() {
 #[test]
 fn allegati_scambiati_o_di_un_altra_cassaforte() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
     let a = aggiungi(&mut v, dati(100, 1));
     let b = aggiungi(&mut v, dati(100, 2));
     let (pa, pb) = (bpatt(&t.vault(), a), bpatt(&t.vault(), b));
@@ -861,7 +885,7 @@ fn allegati_scambiati_o_di_un_altra_cassaforte() {
 
     // Un allegato di un'altra cassaforte, messo al posto di uno dei nostri.
     let altra = t.root.join("altra.bpvault");
-    let mut w = create(&altra, &pw(PASSWORD), PARAMS).unwrap();
+    let mut w = nuova(&altra, &pw(PASSWORD));
     let x = aggiungi(&mut w, dati(100, 1));
     assert_ne!(w.vault_id_for_tests(), v.vault_id_for_tests());
     fs::write(&pa, fs::read(bpatt(&altra, x)).unwrap()).unwrap();
@@ -884,7 +908,7 @@ fn allegati_scambiati_o_di_un_altra_cassaforte() {
 #[test]
 fn allegato_mancante() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
     let id = aggiungi(&mut v, dati(10, 0));
     fs::remove_file(bpatt(&t.vault(), id)).unwrap();
     assert_eq!(
@@ -896,7 +920,7 @@ fn allegato_mancante() {
 #[test]
 fn la_rimozione_aspetta_che_nessuna_copia_citi_il_file() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap(); // generazione 0
+    let mut v = nuova(&t.vault(), &pw(PASSWORD)); // generazione 0
     let a = aggiungi(&mut v, dati(500, 1)); // 1
     let b = aggiungi(&mut v, dati(500, 2)); // 2
     assert_eq!(v.remove_attachment(a), Ok(SaveOutcome::Saved)); // 3: rimosso da qui
@@ -913,7 +937,7 @@ fn la_rimozione_aspetta_che_nessuna_copia_citi_il_file() {
         // bak3 ha la generazione `generazione - 3` < 3: cita ancora `a`.
         assert!(bpatt(&t.vault(), a).exists(), "generazione {generazione}");
         assert_eq!(ogni_copia_trova_i_suoi_allegati(&t, &t.vault()), 4);
-        assert_eq!(v.save(), Ok(SaveOutcome::Saved));
+        modifica_e_salva(&mut v);
     }
     // Generazione 6: bak3 è la 3, che non cita più `a`.
     assert_eq!(v.generation_for_tests(), 6);
@@ -922,7 +946,7 @@ fn la_rimozione_aspetta_che_nessuna_copia_citi_il_file() {
     assert!(v.tombstones_for_tests().is_empty());
     assert_eq!(ogni_copia_trova_i_suoi_allegati(&t, &t.vault()), 4);
     assert_eq!(v.orphan_count().unwrap(), 0);
-    assert_eq!(v.save(), Ok(SaveOutcome::Saved));
+    modifica_e_salva(&mut v);
     v.lock();
     let v = unlock(&t.vault(), &pw(PASSWORD)).unwrap();
     assert!(v.tombstones_for_tests().is_empty());
@@ -931,7 +955,7 @@ fn la_rimozione_aspetta_che_nessuna_copia_citi_il_file() {
 #[test]
 fn orfani_conservati_e_tmp_eliminati() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
     aggiungi(&mut v, dati(10, 0));
     // Interruzione tra la scrittura dell'allegato e il salvataggio di `vault`.
     let orfano = crypto::random_array::<16>().unwrap();
@@ -958,7 +982,7 @@ fn orfani_conservati_e_tmp_eliminati() {
 #[test]
 fn change_password_non_tocca_i_file_degli_allegati() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
     let id = aggiungi(&mut v, dati(4000, 3));
     let prima = fs::read(bpatt(&t.vault(), id)).unwrap();
     assert_eq!(
@@ -974,7 +998,7 @@ fn change_password_non_tocca_i_file_degli_allegati() {
 #[test]
 fn data_di_modifica_costante() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
     let id = aggiungi(&mut v, dati(10, 0));
     let modificato = fs::metadata(bpatt(&t.vault(), id))
         .unwrap()
@@ -988,7 +1012,7 @@ fn data_di_modifica_costante() {
 fn permessi_privati_degli_allegati() {
     use std::os::unix::fs::PermissionsExt;
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
     let id = aggiungi(&mut v, dati(10, 0));
     let mode = fs::metadata(bpatt(&t.vault(), id))
         .unwrap()
@@ -1001,7 +1025,7 @@ fn permessi_privati_degli_allegati() {
 #[test]
 fn add_attachment_salva_anche_i_record_in_sospeso() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
     v.set_records(SecretBytes::new(b"polizza casa: vedi allegato".to_vec()));
     aggiungi(&mut v, dati(10, 0));
     v.lock();
@@ -1013,8 +1037,8 @@ fn add_attachment_salva_anche_i_record_in_sospeso() {
 #[test]
 fn add_attachment_con_modifica_esterna_non_scrive_nulla() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
-    assert_eq!(v.save(), Ok(SaveOutcome::Saved));
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
+    modifica_e_salva(&mut v);
     write(&t.vault(), &fs::read(t.vault().join(BACKUPS[0])).unwrap());
     assert_eq!(
         v.add_attachment(SecretBytes::new(dati(10, 0))).err(),
@@ -1032,7 +1056,7 @@ fn blocca_la_scrittura_di_vault(dir: &Path) {
 #[test]
 fn add_attachment_con_salvataggio_fallito_toglie_il_file() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
     blocca_la_scrittura_di_vault(&t.vault());
     assert!(matches!(
         v.add_attachment(SecretBytes::new(dati(10, 0))),
@@ -1052,7 +1076,7 @@ fn add_attachment_con_salvataggio_fallito_toglie_il_file() {
 #[test]
 fn remove_attachment_con_salvataggio_fallito_non_cambia_nulla() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
     let id = aggiungi(&mut v, dati(10, 4));
     blocca_la_scrittura_di_vault(&t.vault());
     assert!(matches!(v.remove_attachment(id), Err(VaultError::Io(_))));
@@ -1082,7 +1106,7 @@ const VETTORE_ALLEGATO_DATI: &[u8] = b"%PDF-1.7 finto: condizioni di polizza, ve
 #[ignore = "rigenera il vettore di prova con allegato"]
 fn genera_vettore_con_allegato() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(VETTORE_PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(VETTORE_PASSWORD));
     v.set_records(SecretBytes::new(VETTORE_ALLEGATO_RECORD.to_vec()));
     let id = aggiungi(&mut v, VETTORE_ALLEGATO_DATI.to_vec());
     v.lock();
@@ -1113,7 +1137,8 @@ fn vettore_di_prova_v1_con_allegato() {
 
 // ================================================ esiti dei salvataggi (errori simulati)
 
-use crate::storage::{BACKUP_TMP, Fault, inject_faults};
+use crate::faults::{Fault, inject_faults};
+use crate::storage::BACKUP_TMP;
 
 const PRIMA_DEL_RENAME: [Fault; 4] = [
     Fault::TmpWrite,
@@ -1136,7 +1161,7 @@ fn istantanea(dir: &Path) -> [Option<Vec<u8>>; 4] {
 
 /// Cassaforte aperta con 4 salvataggi: `vault` e tre copie tutte diverse.
 fn con_tre_copie(dir: &Path) -> UnlockedVault {
-    let mut v = create(dir, &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(dir, &pw(PASSWORD));
     for i in 0..4 {
         v.set_records(SecretBytes::new(format!("versione {i}").into_bytes()));
         assert_eq!(v.save(), Ok(SaveOutcome::Saved));
@@ -1359,7 +1384,7 @@ impl Lcg {
 #[test]
 fn nessuna_copia_perde_i_suoi_allegati_anche_con_errori_a_ogni_passo() {
     let t = Tmp::new();
-    let mut v = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
     let mut caso = Lcg(0x05EE_DB1D);
     let guasti: Vec<Vec<Fault>> = PRIMA_DEL_RENAME
         .iter()
@@ -1428,5 +1453,266 @@ fn nessuna_copia_perde_i_suoi_allegati_anche_con_errori_a_ogni_passo() {
     assert!(
         su_disco < scritti,
         "file su disco {su_disco}, scritti {scritti}"
+    );
+}
+
+// ================================================================ robustezza
+
+use crate::vault::AFTER_ATTACHMENT_WRITE;
+
+#[test]
+fn create_interrotto_non_lascia_nulla() {
+    for guasto in [
+        Fault::TmpWrite,
+        Fault::DirSyncBeforeRename,
+        Fault::ArgonMemory,
+    ] {
+        let t = Tmp::new();
+        inject_faults(&[guasto]);
+        let r = create(&t.vault(), &pw(PASSWORD), PARAMS);
+        assert!(r.is_err(), "{guasto:?}");
+        if guasto == Fault::ArgonMemory {
+            assert_eq!(r.err(), Some(VaultError::OutOfMemory));
+        }
+        // Né la cassaforte né la cartella temporanea.
+        assert_eq!(fs::read_dir(&t.root).unwrap().count(), 0, "{guasto:?}");
+        // Un nuovo tentativo riesce.
+        nuova(&t.vault(), &pw(PASSWORD)).lock();
+        assert_eq!(fs::read_dir(&t.root).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn create_con_fsync_della_cartella_madre_fallito() {
+    let t = Tmp::new();
+    inject_faults(&[Fault::ParentDirSync]);
+    let (v, esito) = create(&t.vault(), &pw(PASSWORD), PARAMS).unwrap();
+    assert_eq!(esito, SaveOutcome::SavedNotSynced);
+    v.lock();
+    unlock(&t.vault(), &pw(PASSWORD)).unwrap();
+    assert_eq!(fs::read_dir(&t.root).unwrap().count(), 1);
+}
+
+#[test]
+fn create_con_percorso_senza_nome() {
+    assert_eq!(
+        create(Path::new("/"), &pw(PASSWORD), PARAMS).err(),
+        Some(VaultError::AlreadyExists)
+    );
+    assert_eq!(
+        create(Path::new(""), &pw(PASSWORD), PARAMS).err(),
+        Some(VaultError::Io(std::io::ErrorKind::InvalidInput))
+    );
+}
+
+fn rimetti_la_copia(dir: &Path) {
+    let bak = fs::read(dir.join(BACKUPS[0])).unwrap();
+    fs::write(dir.join(VAULT_FILE), bak).unwrap();
+}
+
+#[test]
+fn add_attachment_ricontrolla_il_disco_prima_di_salvare() {
+    let t = Tmp::new();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
+    modifica_e_salva(&mut v);
+    // Un altro programma rimette la copia precedente mentre l'allegato si scrive.
+    AFTER_ATTACHMENT_WRITE.with(|h| h.set(Some(rimetti_la_copia)));
+    assert_eq!(
+        v.add_attachment(SecretBytes::new(dati(1000, 7))).err(),
+        Some(VaultError::ModifiedOnDisk)
+    );
+    assert_eq!(
+        file_in_allegati(&t.vault()),
+        0,
+        "il file dell'allegato è rimasto"
+    );
+    assert!(v.attachments().is_empty());
+    // Il file dell'altro programma non è stato sovrascritto.
+    assert_eq!(
+        read(&t.vault()),
+        fs::read(t.vault().join(BACKUPS[0])).unwrap()
+    );
+}
+
+#[test]
+fn memoria_insufficiente_per_argon2() {
+    let t = Tmp::new();
+    vault_with(&t.vault(), b"dati");
+    inject_faults(&[Fault::ArgonMemory]);
+    assert_eq!(
+        unlock(&t.vault(), &pw(PASSWORD)).err(),
+        Some(VaultError::OutOfMemory)
+    );
+    let mut v = unlock(&t.vault(), &pw(PASSWORD)).unwrap();
+    let file = read(&t.vault());
+    inject_faults(&[Fault::ArgonMemory]);
+    assert_eq!(
+        v.change_password(&pw(PASSWORD), &pw("nuova"), PARAMS).err(),
+        Some(VaultError::OutOfMemory)
+    );
+    assert_eq!(read(&t.vault()), file);
+    assert!(
+        VaultError::OutOfMemory.to_string().contains("memoria"),
+        "messaggio distinto da WeakParams"
+    );
+}
+
+#[test]
+fn m_cost_oltre_256_mib_rifiutato_senza_argon2() {
+    let t = Tmp::new();
+    vault_with(&t.vault(), b"dati");
+    let originale = read(&t.vault());
+    // m_cost dello slot password: offset 28 + 4.
+    for (m, atteso) in [
+        (262_145u32, Some(VaultError::InvalidHeader)),
+        (1_048_576, Some(VaultError::InvalidHeader)),
+    ] {
+        let mut b = originale.clone();
+        b[32..36].copy_from_slice(&m.to_le_bytes());
+        write(&t.vault(), &b);
+        let inizio = Instant::now();
+        assert_eq!(unlock(&t.vault(), &pw(PASSWORD)).err(), atteso, "m = {m}");
+        assert!(inizio.elapsed() < Duration::from_millis(500));
+    }
+    let deboli = KdfParams {
+        m_cost_kib: 262_145,
+        ..PARAMS
+    };
+    assert_eq!(
+        create(&t.root.join("altra"), &pw(PASSWORD), deboli).err(),
+        Some(VaultError::WeakParams)
+    );
+}
+
+#[test]
+fn save_senza_modifiche_non_scrive_e_non_ruota_le_copie() {
+    let t = Tmp::new();
+    let mut v = con_tre_copie(&t.vault());
+    let prima = istantanea(&t.vault());
+    let generazione = v.generation_for_tests();
+    for _ in 0..5 {
+        assert_eq!(v.save(), Ok(SaveOutcome::Saved));
+    }
+    assert_eq!(istantanea(&t.vault()), prima);
+    assert_eq!(v.generation_for_tests(), generazione);
+    // Una modifica, anche uguale al contenuto attuale, si salva.
+    v.set_records(SecretBytes::new(b"versione 3".to_vec()));
+    assert_eq!(v.save(), Ok(SaveOutcome::Saved));
+    assert_eq!(v.generation_for_tests(), generazione + 1);
+    // Dopo un'apertura, nessuna modifica.
+    v.lock();
+    let mut v = unlock(&t.vault(), &pw(PASSWORD)).unwrap();
+    let prima = istantanea(&t.vault());
+    assert_eq!(v.save(), Ok(SaveOutcome::Saved));
+    assert_eq!(istantanea(&t.vault()), prima);
+}
+
+#[test]
+fn dopo_un_salvataggio_non_confermato_save_riscrive() {
+    let t = Tmp::new();
+    let mut v = con_tre_copie(&t.vault());
+    inject_faults(&[Fault::DirSyncAfterRename]);
+    v.set_records(SecretBytes::new(b"nuova".to_vec()));
+    assert_eq!(v.save(), Ok(SaveOutcome::SavedNotSynced));
+    let generazione = v.generation_for_tests();
+    // Nessuna modifica nuova, ma il salvataggio precedente non era confermato: si riscrive.
+    assert_eq!(v.save(), Ok(SaveOutcome::Saved));
+    assert_eq!(v.generation_for_tests(), generazione + 1);
+    assert_eq!(v.save(), Ok(SaveOutcome::Saved));
+    assert_eq!(v.generation_for_tests(), generazione + 1);
+}
+
+// Le FIFO si provano in tests/file_speciali.rs, un binario separato: crearle richiede di
+// lanciare `mkfifo`, e un processo figlio eredita per un istante i descrittori aperti,
+// compreso il `.lock` bloccato di un altro test che gira in parallelo (falso `AlreadyOpen`).
+
+#[cfg(unix)]
+#[test]
+fn vault_e_lock_devono_essere_file_regolari() {
+    use std::os::unix::fs::symlink;
+    let t = Tmp::new();
+    vault_with(&t.vault(), b"dati");
+    let vault = t.vault().join(VAULT_FILE);
+    let altrove = t.root.join("vault-altrove");
+    fs::rename(&vault, &altrove).unwrap();
+
+    // Collegamento simbolico a un `vault` valido: rifiutato, non seguito.
+    symlink(&altrove, &vault).unwrap();
+    assert_eq!(
+        unlock(&t.vault(), &pw(PASSWORD)).err(),
+        Some(VaultError::NotAVault)
+    );
+    fs::remove_file(&vault).unwrap();
+    // Cartella.
+    fs::create_dir(&vault).unwrap();
+    assert_eq!(
+        unlock(&t.vault(), &pw(PASSWORD)).err(),
+        Some(VaultError::NotAVault)
+    );
+    fs::remove_dir(&vault).unwrap();
+    fs::rename(&altrove, &vault).unwrap();
+
+    let lock = t.vault().join(".lock");
+    let _ = fs::remove_file(&lock);
+    symlink(t.root.join("lock-altrove"), &lock).unwrap();
+    assert_eq!(
+        unlock(&t.vault(), &pw(PASSWORD)).err(),
+        Some(VaultError::NotAVault)
+    );
+    assert!(
+        !t.root.join("lock-altrove").exists(),
+        "il collegamento è stato seguito"
+    );
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    assert_eq!(
+        unlock(&t.vault(), &pw(PASSWORD)).err(),
+        Some(VaultError::NotAVault)
+    );
+    fs::remove_dir(&lock).unwrap();
+    unlock(&t.vault(), &pw(PASSWORD)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn allegati_devono_essere_file_regolari_in_una_cartella_vera() {
+    use std::os::unix::fs::symlink;
+    let t = Tmp::new();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
+    let id = aggiungi(&mut v, dati(100, 1));
+    let path = bpatt(&t.vault(), id);
+    let altrove = t.root.join("allegato-altrove");
+    fs::rename(&path, &altrove).unwrap();
+
+    symlink(&altrove, &path).unwrap();
+    assert_eq!(
+        v.read_attachment(id).err(),
+        Some(VaultError::AttachmentCorrupted)
+    );
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert_eq!(
+        v.read_attachment(id).err(),
+        Some(VaultError::AttachmentCorrupted)
+    );
+    fs::remove_dir(&path).unwrap();
+    fs::rename(&altrove, &path).unwrap();
+    assert_eq!(v.read_attachment(id).unwrap().expose(), &dati(100, 1)[..]);
+
+    // `allegati/` sostituita da un collegamento a un'altra cartella.
+    let cartella = t.vault().join("allegati");
+    let copia = t.root.join("allegati-altrove");
+    fs::rename(&cartella, &copia).unwrap();
+    symlink(&copia, &cartella).unwrap();
+    assert_eq!(v.orphan_count().err(), Some(VaultError::NotAVault));
+    assert_eq!(v.read_attachment(id).err(), Some(VaultError::NotAVault));
+    assert_eq!(
+        v.add_attachment(SecretBytes::new(dati(10, 2))).err(),
+        Some(VaultError::NotAVault)
+    );
+    assert_eq!(
+        fs::read_dir(&copia).unwrap().count(),
+        1,
+        "scritto nella cartella collegata"
     );
 }

@@ -12,7 +12,7 @@
 //!         u64 lunghezza reale ‖ dati ‖ zeri fino alla dimensione Padmé (minimo 4096)
 //! ```
 
-use std::fs::{self, File, FileTimes};
+use std::fs::{self, FileTimes};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -187,18 +187,30 @@ pub(crate) fn path_of(vault_dir: &Path, id: &[u8; 16]) -> PathBuf {
     dir_of(vault_dir).join(format!("{}.{EXTENSION}", hex(id)))
 }
 
+/// `allegati/` deve essere una cartella vera: un collegamento simbolico porterebbe
+/// gli allegati altrove. `Ok(false)` se manca.
+fn dir_exists(vault_dir: &Path) -> Result<bool, VaultError> {
+    match fs::symlink_metadata(dir_of(vault_dir)) {
+        Ok(m) if m.file_type().is_dir() => Ok(true),
+        Ok(_) => Err(VaultError::NotAVault),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Crea `allegati/` (0700) se manca, per esempio in una cassaforte copiata a mano.
-fn ensure_dir(vault_dir: &Path) -> io::Result<()> {
+fn ensure_dir(vault_dir: &Path) -> Result<(), VaultError> {
+    if dir_exists(vault_dir)? {
+        return Ok(());
+    }
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    match builder.create(dir_of(vault_dir)) {
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        other => other,
-    }
+    builder.create(dir_of(vault_dir))?;
+    Ok(())
 }
 
 /// Scrive l'allegato in modo atomico (`.tmp`, date costanti, fsync, `rename`, fsync della cartella).
@@ -256,10 +268,14 @@ pub(crate) fn read(
     expected_len: u64,
 ) -> Result<SecretBytes, VaultError> {
     let corrupted = VaultError::AttachmentCorrupted;
-    let mut file = match File::open(path_of(vault_dir, id)) {
+    if !dir_exists(vault_dir)? {
+        return Err(VaultError::AttachmentMissing);
+    }
+    // Solo file regolari: una FIFO bloccherebbe la lettura, un collegamento porterebbe altrove.
+    let mut file = match storage::open_regular(&path_of(vault_dir, id), corrupted) {
         Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(VaultError::AttachmentMissing),
-        Err(e) => return Err(e.into()),
+        Err(VaultError::Io(io::ErrorKind::NotFound)) => return Err(VaultError::AttachmentMissing),
+        Err(e) => return Err(e),
     };
     let file_len = file.metadata()?.len();
     if file_len > (HEADER_LEN + max_body_len() + TAG_LEN) as u64 {
@@ -319,11 +335,10 @@ pub(crate) fn list(vault_dir: &Path) -> Result<DirListing, VaultError> {
         attachments: Vec::new(),
         temporaries: Vec::new(),
     };
-    let entries = match fs::read_dir(dir_of(vault_dir)) {
-        Ok(e) => e,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(listing),
-        Err(e) => return Err(e.into()),
-    };
+    if !dir_exists(vault_dir)? {
+        return Ok(listing);
+    }
+    let entries = fs::read_dir(dir_of(vault_dir))?;
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name();

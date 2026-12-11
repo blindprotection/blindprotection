@@ -15,6 +15,7 @@
 mod attachments;
 mod crypto;
 mod error;
+mod faults;
 mod format;
 mod kdf;
 mod payload;

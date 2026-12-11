@@ -193,7 +193,8 @@ fn nessun_segreto_resta_nella_memoria_liberata() {
     }
 
     // Creazione: Argon2 e DEK.
-    let mut v = create(&dir, &Password::new(PASSWORD.to_owned()), PARAMS).unwrap();
+    let (mut v, esito) = create(&dir, &Password::new(PASSWORD.to_owned()), PARAMS).unwrap();
+    assert_eq!(esito, SaveOutcome::Saved);
     watch(&v.dek_for_tests());
     let kek = kdf::derive_kek(
         &Password::new(PASSWORD.to_owned()),

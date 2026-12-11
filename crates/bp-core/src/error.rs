@@ -29,6 +29,8 @@ pub enum VaultError {
     AlreadyOpen,
     /// Parametri di Argon2id fuori dai limiti ammessi.
     WeakParams,
+    /// Memoria insufficiente per Argon2id con i parametri della cassaforte.
+    OutOfMemory,
     /// C'è uno slot che questa versione non sa aggiornare.
     UnsupportedSlot,
     /// Nessun allegato con questo id nell'indice.
@@ -68,6 +70,9 @@ impl fmt::Display for VaultError {
             Self::WeakParams => {
                 f.write_str("i parametri di protezione della password sono troppo deboli")
             }
+            Self::OutOfMemory => f.write_str(
+                "memoria insufficiente su questo dispositivo per verificare la password",
+            ),
             Self::UnsupportedSlot => f.write_str(
                 "questa versione dell'app non sa aggiornare tutti gli accessi della cassaforte",
             ),
