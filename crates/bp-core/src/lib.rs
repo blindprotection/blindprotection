@@ -1,24 +1,34 @@
-//! Nucleo di Blind Protection.
+//! Nucleo di Blind Protection: la cassaforte cifrata `.bpvault` v1.
 //!
-//! Qui vivono cifratura, chiavi e cassaforte. Regole (vedi CLAUDE.md):
-//! - nessuna primitiva crittografica fatta in casa;
+//! Specifica: `docs/design-bpvault-v1.md`. Regole (CLAUDE.md):
+//! - nessuna primitiva crittografica fatta in casa: XChaCha20-Poly1305 e Argon2id
+//!   delle crate RustCrypto, numeri casuali dal sistema operativo;
 //! - nessun accesso alla rete;
 //! - nessun segreto in log, errori o panic;
 //! - niente `unwrap()` / `expect()` nel codice di produzione.
-//!
-//! Fase 0: crate vuota. L'API della cassaforte arriva dopo l'approvazione del design.
 
 #![forbid(unsafe_code)]
 
-/// Versione del formato `.bpvault` supportata da questa build.
-pub const VAULT_FORMAT_VERSION: u16 = 1;
+mod crypto;
+mod error;
+mod format;
+mod kdf;
+mod payload;
+mod secret;
+mod storage;
+mod vault;
+
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzzing;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod tests;
 
-    #[test]
-    fn versione_formato_e_uno() {
-        assert_eq!(VAULT_FORMAT_VERSION, 1);
-    }
-}
+pub use error::VaultError;
+pub use kdf::KdfParams;
+pub use secret::{Password, SecretBytes};
+pub use vault::{UnlockedVault, create, unlock};
+
+/// Versione del formato `.bpvault` scritta da questa build.
+pub const VAULT_FORMAT_VERSION: u16 = format::FORMAT_VERSION;

@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/bp-core", "src-tauri"]
+# Il fuzzer ha un workspace e un Cargo.lock propri: libfuzzer-sys non entra mai nell'app.
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"
@@ -18,6 +20,20 @@ panic = "deny"
 dbg_macro = "deny"
 print_stdout = "deny"
 print_stderr = "deny"
+
+# Le crate crittografiche ottimizzate anche nelle build di sviluppo e nei test:
+# Argon2 non ottimizzato rende lentissimi i test di manomissione.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
+[profile.dev.package.chacha20]
+opt-level = 3
+
+[profile.dev.package.poly1305]
+opt-level = 3
 
 [profile.release]
 codegen-units = 1

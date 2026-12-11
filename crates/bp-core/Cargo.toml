@@ -8,8 +8,17 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-# Ammesse (CLAUDE.md, regola 1): chacha20poly1305, argon2, getrandom, zeroize.
-# Verranno aggiunte con l'implementazione del formato .bpvault v1, dopo l'approvazione del design.
+# Solo crate approvate (CLAUDE.md, regole 1 e 2; docs/design-bpvault-v1.md §9.1).
+# Feature di default disattivate: niente generatori casuali impliciti né hash di password in formato PHC.
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["zeroize"] }
+getrandom = "0.4"
+unicode-normalization = "0.1.26"
+zeroize = { version = "1.9", features = ["alloc"] }
+
+[features]
+# Espone il parsing al fuzzer (fuzz/). Mai attiva nell'app.
+fuzzing = []
 
 [lints]
 workspace = true

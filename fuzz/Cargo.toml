@@ -1,0 +1,32 @@
+[package]
+name = "bp-core-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Workspace separato: questa crate e libfuzzer-sys non entrano mai nell'app.
+[workspace]
+members = ["."]
+
+[dependencies]
+# Approvata solo come dipendenza di sviluppo per il fuzzing (design §10.1).
+libfuzzer-sys = "0.4"
+bp-core = { path = "../crates/bp-core", features = ["fuzzing"] }
+
+[[bin]]
+name = "header"
+path = "fuzz_targets/header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "payload"
+path = "fuzz_targets/payload.rs"
+test = false
+doc = false
+bench = false

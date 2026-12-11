@@ -59,7 +59,7 @@ jobs:
         run: cargo test --workspace --all-targets
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
   ui:
     name: Interfaccia (TypeScript)
@@ -76,6 +76,29 @@ jobs:
       - run: npm run build -w ui
       - name: Vulnerabilità npm
         run: npm audit --audit-level=high
+
+  fuzz:
+    name: Fuzzing breve (60 s per target)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain nightly
+        run: rustup toolchain install nightly --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+      - name: Installa cargo-fuzz
+        run: cargo install --locked cargo-fuzz
+      - name: Esegui i target
+        working-directory: fuzz
+        run: |
+          for target in $(cargo +nightly fuzz list); do
+            mkdir -p "corpus/$target"
+            cp seeds/"$target"/* "corpus/$target/" 2>/dev/null || true
+            cargo +nightly fuzz run "$target" "corpus/$target" -- -rss_limit_mb=512 -max_total_time=60
+          done
 
   audit:
     name: cargo audit
