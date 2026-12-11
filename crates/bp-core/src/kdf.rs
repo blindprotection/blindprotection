@@ -1,9 +1,9 @@
 //! Derivazione della chiave di sblocco (KEK) dalla password con Argon2id (design §1, §4).
 
-use argon2::{Algorithm, Argon2, Params, Version};
+use argon2::{Algorithm, Argon2, Block, Params, Version};
 use zeroize::Zeroizing;
 
-use crate::crypto::{KEY_LEN, SecretKey};
+use crate::crypto::{self, KEY_LEN, SecretKey};
 use crate::error::VaultError;
 use crate::secret::Password;
 
@@ -49,8 +49,11 @@ impl KdfParams {
     }
 }
 
-/// Ricava la KEK di 32 byte. La password normalizzata e la KEK stanno in buffer `Zeroizing`;
-/// la memoria di lavoro di Argon2 è azzerata dalla feature `zeroize` di `argon2`.
+/// Ricava la KEK di 32 byte.
+///
+/// La password normalizzata e la KEK stanno in buffer azzerati al drop. La memoria di lavoro
+/// di Argon2 la allochiamo noi, in un `Zeroizing<Vec<Block>>`: la crate la libererebbe senza
+/// azzerarla, e dall'ultimo blocco si ricava la KEK.
 pub(crate) fn derive_kek(
     password: &Password,
     salt: &[u8; 16],
@@ -68,10 +71,17 @@ pub(crate) fn derive_kek(
     .map_err(|_| VaultError::WeakParams)?;
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, argon_params);
 
+    let blocks = argon.params().block_count();
+    let mut memory: Zeroizing<Vec<Block>> = Zeroizing::new(Vec::new());
+    memory
+        .try_reserve_exact(blocks)
+        .map_err(|_| VaultError::WeakParams)?;
+    memory.resize(blocks, Block::new());
+
     let normalized = password.normalized();
-    let mut kek = Zeroizing::new([0u8; KEY_LEN]);
+    let mut kek = crypto::zeroed_key();
     argon
-        .hash_password_into(normalized.as_bytes(), salt, &mut kek[..])
+        .hash_password_into_with_memory(normalized.as_bytes(), salt, &mut kek[..], &mut memory[..])
         .map_err(|_| VaultError::WeakParams)?;
     Ok(kek)
 }
@@ -91,7 +101,7 @@ mod tests {
         let salt = [7u8; 16];
         let a = derive_kek(&Password::new("una password".into()), &salt, TEST).unwrap();
         let b = derive_kek(&Password::new("una password".into()), &salt, TEST).unwrap();
-        assert_eq!(*a, *b);
+        assert_eq!(**a, **b);
     }
 
     #[test]
@@ -100,8 +110,8 @@ mod tests {
         let a = derive_kek(&p, &[1u8; 16], TEST).unwrap();
         let b = derive_kek(&p, &[2u8; 16], TEST).unwrap();
         let c = derive_kek(&Password::new("un'altra".into()), &[1u8; 16], TEST).unwrap();
-        assert_ne!(*a, *b);
-        assert_ne!(*a, *c);
+        assert_ne!(**a, **b);
+        assert_ne!(**a, **c);
     }
 
     #[test]

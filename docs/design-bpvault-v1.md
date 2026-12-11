@@ -334,12 +334,14 @@ Solo per il fuzzing, bp-core espone le funzioni di parsing dietro la feature `fu
 | --- | --- | --- |
 | Password ricevuta | `Password(Zeroizing<String>)` | al drop |
 | Password normalizzata NFC | `Zeroizing<String>`, con capacità riservata in anticipo (3 × la lunghezza + 16), così non viene mai riallocata e non lascia copie in memoria liberata | al drop, subito dopo Argon2 |
-| KEK, DEK, chiavi degli allegati | `Zeroizing<[u8; 32]>` | al drop |
-| Memoria di lavoro di Argon2 (64 MiB) | interna alla crate `argon2` | feature `zeroize` di `argon2` |
+| KEK, DEK, chiavi degli allegati | `Box<Zeroizing<[u8; 32]>>`, creato a zero e riempito sul posto (generazione, decifratura, lettura dell'indice). Il `Box` fa sì che spostamenti e riallocazioni (per esempio del vettore dell'indice) copino solo il puntatore, mai la chiave | al drop |
+| Memoria di lavoro di Argon2 (64 MiB) | allocata da bp-core in un `Zeroizing<Vec<argon2::Block>>` e passata a `hash_password_into_with_memory`. La crate da sola la libererebbe senza azzerarla, e dal suo ultimo blocco si ricava la KEK | al drop, subito dopo Argon2 |
 | Stato interno del cifrario | interno a `XChaCha20Poly1305` | feature `zeroize` di `chacha20poly1305` (azzera la chiave al drop) |
 | Testo in chiaro decifrato | il testo cifrato si copia in un `Zeroizing<Vec<u8>>` di capacità esatta e si decifra lì (*in place*, tag separato) | al drop |
 | Testo in chiaro da cifrare | si serializza in un `Zeroizing<Vec<u8>>` di capacità calcolata in anticipo, si cifra *in place* e poi si copia il solo testo cifrato | al drop |
 | Record e allegati aperti | `SecretBytes(Zeroizing<Vec<u8>>)` | al drop |
+
+**Verifica.** Il test `memory_tests::nessun_segreto_resta_nella_memoria_liberata` usa un allocatore spia, attivo solo nei test, che esamina ogni blocco nel momento in cui viene liberato. Fallisce se vi trova la DEK, una KEK, la chiave di un allegato, la password, i record o i dati di un allegato, oppure se un blocco della memoria di Argon2 non è tutto a zero. Copre creazione, aggiunta di sei allegati (con riallocazione dell'indice), lettura, rimozione, salvataggio, `change_password`, `lock` e riapertura. È l'unico codice `unsafe` di bp-core e non entra mai nell'app: la libreria resta `forbid(unsafe_code)`.
 
 Limiti, da dire apertamente:
 

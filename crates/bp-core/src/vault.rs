@@ -54,10 +54,11 @@ fn new_password_slot(
         nonce,
         wrapped_dek: [0u8; KEY_LEN + TAG_LEN],
     };
+    // L'AAD copre i byte 0..56 dello slot, non la DEK cifrata: si può calcolare prima.
     let aad = format::password_slot_aad(vault_id, PASSWORD_SLOT_INDEX, &slot);
-    let mut buffer: SecretKey = Zeroizing::new(*dek);
-    let tag = crypto::seal_in_place(&kek, &nonce, &aad, &mut buffer[..])?;
-    slot.wrapped_dek[..KEY_LEN].copy_from_slice(&buffer[..]);
+    // La DEK si cifra sul posto, dentro lo slot: nessun'altra copia in chiaro.
+    slot.wrapped_dek[..KEY_LEN].copy_from_slice(dek);
+    let tag = crypto::seal_in_place(&kek, &nonce, &aad, &mut slot.wrapped_dek[..KEY_LEN])?;
     slot.wrapped_dek[KEY_LEN..].copy_from_slice(&tag);
     Ok(slot)
 }
@@ -70,7 +71,8 @@ fn open_password_slot(
 ) -> Result<SecretKey, VaultError> {
     let kek = kdf::derive_kek(password, &slot.salt, slot.params)?;
     let aad = format::password_slot_aad(vault_id, PASSWORD_SLOT_INDEX, slot);
-    let mut dek: SecretKey = Zeroizing::new([0u8; KEY_LEN]);
+    // Si decifra direttamente nel box della DEK.
+    let mut dek = crypto::zeroed_key();
     dek.copy_from_slice(&slot.wrapped_dek[..KEY_LEN]);
     let tag: [u8; TAG_LEN] = slot.wrapped_dek[KEY_LEN..]
         .try_into()
@@ -265,7 +267,10 @@ impl UnlockedVault {
             Ok(g) => g,
             Err(e) => return (false, Err(e)),
         };
-        let dek: &[u8; KEY_LEN] = new_dek.as_deref().unwrap_or(&self.dek);
+        let dek: &[u8; KEY_LEN] = match &new_dek {
+            Some(key) => key,
+            None => &self.dek,
+        };
         let (header, file) = match encrypt_file(template, dek, &self.payload, generation) {
             Ok(x) => x,
             Err(e) => return (false, Err(e)),
@@ -476,7 +481,7 @@ impl UnlockedVault {
 #[cfg(test)]
 impl UnlockedVault {
     pub(crate) fn dek_for_tests(&self) -> [u8; KEY_LEN] {
-        *self.dek
+        **self.dek
     }
 
     pub(crate) fn generation_for_tests(&self) -> u64 {
@@ -497,6 +502,22 @@ impl UnlockedVault {
 
     pub(crate) fn vault_id_for_tests(&self) -> [u8; 16] {
         self.header.vault_id
+    }
+
+    /// Copia della chiave di un allegato, sullo stack: nessuna allocazione.
+    pub(crate) fn attachment_key_for_tests(&self, index: usize) -> [u8; KEY_LEN] {
+        let mut out = [0u8; KEY_LEN];
+        if let Some(entry) = self.payload.attachments.get(index) {
+            out.copy_from_slice(&entry.key[..]);
+        }
+        out
+    }
+
+    pub(crate) fn password_salt_for_tests(&self) -> [u8; 16] {
+        self.header
+            .password_slot()
+            .map(|s| s.salt)
+            .unwrap_or_default()
     }
 }
 

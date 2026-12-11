@@ -7,7 +7,10 @@
 //! - nessun segreto in log, errori o panic;
 //! - niente `unwrap()` / `expect()` nel codice di produzione.
 
-#![forbid(unsafe_code)]
+// Nessun `unsafe` nella libreria. Solo la build dei test lo consente, e solo nel modulo
+// dell'allocatore spia (memory_tests.rs), che verifica l'azzeramento della memoria.
+#![cfg_attr(not(test), forbid(unsafe_code))]
+#![cfg_attr(test, deny(unsafe_code))]
 
 mod attachments;
 mod crypto;
@@ -23,6 +26,8 @@ mod vault;
 #[doc(hidden)]
 pub mod fuzzing;
 
+#[cfg(test)]
+mod memory_tests;
 #[cfg(test)]
 mod tests;
 

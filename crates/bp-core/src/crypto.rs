@@ -11,8 +11,17 @@ pub(crate) const KEY_LEN: usize = 32;
 pub(crate) const NONCE_LEN: usize = 24;
 pub(crate) const TAG_LEN: usize = 16;
 
-/// Chiave di 32 byte azzerata al drop (KEK, DEK, chiavi degli allegati).
-pub(crate) type SecretKey = Zeroizing<[u8; KEY_LEN]>;
+/// Chiave di 32 byte (KEK, DEK, chiavi degli allegati) in un box azzerato al drop.
+///
+/// Il `Box` è essenziale: spostare la chiave (dentro un `Vec` che si rialloca, in un `Option`,
+/// in una struttura restituita) copia solo il puntatore, mai i 32 byte. Si crea sempre con
+/// [`zeroed_key`] e si riempie sul posto, così la chiave non passa mai dallo stack.
+pub(crate) type SecretKey = Box<Zeroizing<[u8; KEY_LEN]>>;
+
+/// Chiave a zero, già nel suo box: va riempita sul posto.
+pub(crate) fn zeroed_key() -> SecretKey {
+    Box::new(Zeroizing::new([0u8; KEY_LEN]))
+}
 
 /// Errore di autenticazione: il chiamante decide che cosa significa.
 #[derive(Debug)]
@@ -27,7 +36,7 @@ pub(crate) fn random_array<const N: usize>() -> Result<[u8; N], VaultError> {
 
 /// Nuova chiave casuale, generata direttamente nel buffer azzerabile.
 pub(crate) fn random_key() -> Result<SecretKey, VaultError> {
-    let mut key = Zeroizing::new([0u8; KEY_LEN]);
+    let mut key = zeroed_key();
     getrandom::fill(&mut key[..]).map_err(|_| VaultError::Rng)?;
     Ok(key)
 }

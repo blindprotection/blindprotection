@@ -17,7 +17,7 @@ use std::collections::HashSet;
 
 use zeroize::Zeroizing;
 
-use crate::crypto::{KEY_LEN, SecretKey, TAG_LEN};
+use crate::crypto::{self, KEY_LEN, SecretKey, TAG_LEN};
 use crate::error::VaultError;
 use crate::format::{BLOCK_LEN, HEADER_LEN, MAX_VAULT_FILE_LEN};
 use crate::secret::SecretBytes;
@@ -181,7 +181,8 @@ impl Payload {
         let mut attachments = Vec::with_capacity(n);
         for _ in 0..n {
             let id: [u8; 16] = r.array()?;
-            let mut key = Zeroizing::new([0u8; KEY_LEN]);
+            // Decodificata direttamente nel suo box: nessuna copia sullo stack.
+            let mut key = crypto::zeroed_key();
             key.copy_from_slice(r.take(KEY_LEN)?);
             let size = r.u64()?;
             if !ids.insert(id) {
@@ -234,12 +235,12 @@ mod tests {
             attachments: vec![
                 AttachmentEntry {
                     id: [1; 16],
-                    key: Zeroizing::new([0xA1; 32]),
+                    key: Box::new(Zeroizing::new([0xA1; 32])),
                     size: 1234,
                 },
                 AttachmentEntry {
                     id: [2; 16],
-                    key: Zeroizing::new([0xA2; 32]),
+                    key: Box::new(Zeroizing::new([0xA2; 32])),
                     size: 0,
                 },
             ],

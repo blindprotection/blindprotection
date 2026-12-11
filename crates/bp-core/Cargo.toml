@@ -20,5 +20,16 @@ zeroize = { version = "1.9", features = ["alloc"] }
 # Espone il parsing al fuzzer (fuzz/). Mai attiva nell'app.
 fuzzing = []
 
-[lints]
-workspace = true
+# Come [workspace.lints], con una sola differenza: `unsafe_code` è `deny` invece di `forbid`.
+# Il divieto assoluto (`forbid`) lo mette lib.rs su tutto il codice della libreria; nei test
+# lo scavalca solo l'allocatore spia di memory_tests.rs, che non entra mai nell'app.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
