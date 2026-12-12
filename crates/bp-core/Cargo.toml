@@ -16,6 +16,12 @@ getrandom = "0.4"
 unicode-normalization = "0.1.26"
 zeroize = { version = "1.9", features = ["alloc"] }
 
+# Solo costanti: O_NONBLOCK, O_NOFOLLOW, O_DIRECTORY e i codici ELOOP ed ENXIO, per aprire i
+# file senza mai bloccarsi su una FIFO (design §2). La libreria non chiama nessuna funzione
+# di libc, quindi niente `unsafe`. Approvata alla versione già presente nel Cargo.lock.
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2.191", default-features = false }
+
 [features]
 # Espone il parsing al fuzzer (fuzz/). Mai attiva nell'app.
 fuzzing = []

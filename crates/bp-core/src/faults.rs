@@ -45,6 +45,30 @@ thread_local! {
 }
 
 #[cfg(test)]
+thread_local! {
+    static RACE: std::cell::Cell<Option<fn(&std::path::Path)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Fa eseguire `hook` alla prossima apertura di un file che deve essere regolare, tra il
+/// controllo con `symlink_metadata` e l'apertura: così un test riproduce in modo
+/// deterministico un altro programma che sostituisce il file in quell'istante.
+#[cfg(test)]
+pub(crate) fn in_the_race_window(hook: fn(&std::path::Path)) {
+    RACE.with(|c| c.set(Some(hook)));
+}
+
+/// Punto tra il controllo di un percorso e la sua apertura. Nel codice di produzione non
+/// fa nulla.
+pub(crate) fn race_window(path: &std::path::Path) {
+    #[cfg(test)]
+    if let Some(hook) = RACE.with(std::cell::Cell::take) {
+        hook(path);
+    }
+    #[cfg(not(test))]
+    let _ = path;
+}
+
+#[cfg(test)]
 fn bits(faults: &[Fault]) -> u16 {
     faults.iter().fold(0u16, |acc, f| acc | *f as u16)
 }

@@ -57,22 +57,72 @@ pub(crate) fn ensure_regular(path: &Path, not_regular: VaultError) -> Result<(),
     }
 }
 
-/// Il controllo si ripete sul file aperto (`fstat`): se nel frattempo il percorso è stato
-/// sostituito con qualcosa che non è un file regolare, lo si rifiuta.
-fn ensure_opened_regular(file: &File, not_regular: VaultError) -> Result<(), VaultError> {
-    if file.metadata()?.file_type().is_file() {
-        Ok(())
-    } else {
-        Err(not_regular)
+/// Apre `path` con `options` e verifica sul file aperto (`fstat`) che sia un file regolare.
+///
+/// Il controllo con [`ensure_regular`] da solo lascia una finestra: tra il controllo e
+/// l'apertura il percorso può diventare una FIFO, e l'apertura resterebbe bloccata. Per
+/// questo su Unix l'apertura usa `O_NONBLOCK`, che con una FIFO ritorna subito, e
+/// `O_NOFOLLOW`, che rifiuta un collegamento simbolico invece di seguirlo. Solo dopo il
+/// controllo con `fstat` si toglie `O_NONBLOCK`.
+#[cfg(unix)]
+fn open_checked(
+    path: &Path,
+    options: &mut OpenOptions,
+    not_regular: VaultError,
+) -> Result<File, VaultError> {
+    use std::os::unix::fs::OpenOptionsExt;
+    options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    let file = match options.open(path) {
+        Ok(f) => f,
+        // ELOOP: collegamento simbolico con O_NOFOLLOW. ENXIO: FIFO aperta in scrittura
+        // senza nessuno all'altro capo, oppure socket.
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENXIO)) => {
+            return Err(not_regular);
+        }
+        Err(e) => return Err(e.into()),
+    };
+    if !file.metadata()?.file_type().is_file() {
+        return Err(not_regular);
     }
+    Ok(clear_nonblocking(file)?)
 }
 
-/// Apre in lettura un file che deve essere regolare (vedi [`ensure_regular`]).
+/// Toglie `O_NONBLOCK` da un file aperto, senza `unsafe`.
+///
+/// La libreria standard non offre `fcntl`, e `libc::fcntl` richiederebbe `unsafe`.
+/// `UnixStream::set_nonblocking` invece è sicuro e usa `ioctl(FIONBIO)` (o `fcntl` su
+/// alcune piattaforme), che Linux (quindi Android), macOS e iOS applicano a qualsiasi
+/// descrittore, anche a quello di un file regolare. Il descrittore resta lo stesso e
+/// torna subito un `File`; un test verifica che il flag sia davvero tolto.
+#[cfg(unix)]
+fn clear_nonblocking(file: File) -> io::Result<File> {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    let stream = UnixStream::from(OwnedFd::from(file));
+    stream.set_nonblocking(false)?;
+    Ok(File::from(OwnedFd::from(stream)))
+}
+
+/// Su Windows non ci sono FIFO nelle cartelle: basta il controllo sul file aperto.
+#[cfg(not(unix))]
+fn open_checked(
+    path: &Path,
+    options: &mut OpenOptions,
+    not_regular: VaultError,
+) -> Result<File, VaultError> {
+    let file = options.open(path)?;
+    if !file.metadata()?.file_type().is_file() {
+        return Err(not_regular);
+    }
+    Ok(file)
+}
+
+/// Apre in lettura un file che deve essere regolare (vedi [`ensure_regular`] e
+/// [`open_checked`]).
 pub(crate) fn open_regular(path: &Path, not_regular: VaultError) -> Result<File, VaultError> {
     ensure_regular(path, not_regular)?;
-    let file = File::open(path)?;
-    ensure_opened_regular(&file, not_regular)?;
-    Ok(file)
+    faults::race_window(path);
+    open_checked(path, OpenOptions::new().read(true), not_regular)
 }
 
 /// Prende il blocco esclusivo su `.lock`, tenuto finché il `File` restituito esiste.
@@ -82,9 +132,8 @@ pub(crate) fn acquire_lock(dir: &Path) -> Result<File, VaultError> {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             ensure_regular(&path, VaultError::NotAVault)?;
-            let f = OpenOptions::new().write(true).open(&path)?;
-            ensure_opened_regular(&f, VaultError::NotAVault)?;
-            f
+            faults::race_window(&path);
+            open_checked(&path, OpenOptions::new().write(true), VaultError::NotAVault)?
         }
         Err(e) => return Err(e.into()),
     };
@@ -158,9 +207,16 @@ pub(crate) fn sync_parent(parent: &Path) -> io::Result<()> {
     sync_dir(parent)
 }
 
+/// `O_DIRECTORY`: se al posto della cartella c'è altro (per esempio una FIFO), l'apertura
+/// fallisce subito invece di bloccarsi.
 #[cfg(unix)]
 pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
-    File::open(dir)?.sync_all()
+    use std::os::unix::fs::OpenOptionsExt;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NONBLOCK)
+        .open(dir)?
+        .sync_all()
 }
 
 #[cfg(not(unix))]
@@ -320,4 +376,79 @@ fn rotate(dir: &Path) -> io::Result<()> {
     fault(Fault::RotateBak1)?;
     fs::rename(&backup, &bak1)?;
     Ok(())
+}
+
+// `cfg(test)` da solo: clippy riconosce così il modulo di test (unwrap ammessi).
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use super::*;
+
+    /// Flag del file aperto (`fcntl(F_GETFL)`), solo per verificare `O_NONBLOCK`.
+    #[allow(unsafe_code)]
+    fn status_flags(file: &File) -> libc::c_int {
+        use std::os::fd::AsRawFd;
+        // SAFETY: `F_GETFL` legge soltanto i flag di un descrittore valido, tenuto aperto
+        // da `file` per tutta la chiamata.
+        unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) }
+    }
+
+    fn cartella() -> std::path::PathBuf {
+        let nome: String = crate::crypto::random_array::<8>()
+            .unwrap()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let dir = std::env::temp_dir().join(format!("bp-core-storage-{nome}"));
+        fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn i_file_aperti_non_restano_in_o_nonblock() {
+        let dir = cartella();
+        fs::write(dir.join(VAULT_FILE), b"contenuto").unwrap();
+        let file = open_regular(&dir.join(VAULT_FILE), VaultError::NotAVault).unwrap();
+        let flags = status_flags(&file);
+        assert!(flags >= 0);
+        assert_eq!(flags & libc::O_NONBLOCK, 0, "O_NONBLOCK non tolto");
+        let lock = acquire_lock(&dir).unwrap();
+        drop(lock);
+        // `.lock` esiste ora: il secondo blocco passa per `open_checked`.
+        let lock = acquire_lock(&dir).unwrap();
+        assert_eq!(status_flags(&lock) & libc::O_NONBLOCK, 0);
+        drop((file, lock));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn open_checked_rifiuta_collegamenti_senza_seguirli() {
+        // Il caso della finestra: il percorso diventa un collegamento dopo il controllo
+        // con `symlink_metadata`. Qui si chiama `open_checked` direttamente.
+        use std::os::unix::fs::symlink;
+        let dir = cartella();
+        fs::write(dir.join("vero"), b"x").unwrap();
+        symlink(dir.join("vero"), dir.join("link")).unwrap();
+        for options in [
+            OpenOptions::new().read(true),
+            OpenOptions::new().write(true),
+        ] {
+            assert_eq!(
+                open_checked(
+                    &dir.join("link"),
+                    &mut options.clone(),
+                    VaultError::NotAVault
+                )
+                .err(),
+                Some(VaultError::NotAVault)
+            );
+        }
+        // Una cartella aperta in lettura: rifiutata dopo `fstat`.
+        assert_eq!(
+            open_checked(&dir, OpenOptions::new().read(true), VaultError::NotAVault).err(),
+            Some(VaultError::NotAVault)
+        );
+        assert_eq!(fs::read(dir.join("vero")).unwrap(), b"x");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

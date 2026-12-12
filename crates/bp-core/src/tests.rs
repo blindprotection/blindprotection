@@ -1946,3 +1946,92 @@ fn crash_durante_la_copia_in_bak1_tmp() {
         crash_durante(Fault::BackupCopy, scritti);
     }
 }
+
+// ======================================= revisione 2: FIFO e collegamenti nella finestra
+
+/// Crea una FIFO senza lanciare `mkfifo`: nessun processo figlio, quindi nessun `.lock`
+/// ereditato per un istante (il motivo per cui tests/file_speciali.rs è separato).
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn crea_fifo(path: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `c` è una stringa C valida, viva per tutta la chiamata.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo");
+}
+
+/// Sposta il file vero accanto (`<nome>.vero`) e mette una FIFO al suo posto.
+#[cfg(unix)]
+fn sostituisci_con_fifo(path: &Path) {
+    fs::rename(path, path.with_extension("vero")).unwrap();
+    crea_fifo(path);
+}
+
+/// Come sopra, ma con un collegamento simbolico al file vero.
+#[cfg(unix)]
+fn sostituisci_con_collegamento(path: &Path) {
+    let vero = path.with_extension("vero");
+    fs::rename(path, &vero).unwrap();
+    std::os::unix::fs::symlink(&vero, path).unwrap();
+}
+
+/// Rimette il file vero al suo posto.
+#[cfg(unix)]
+fn ripristina(path: &Path) {
+    fs::remove_file(path).unwrap();
+    fs::rename(path.with_extension("vero"), path).unwrap();
+}
+
+/// Esegue `prova` in un altro thread con `hook` nella finestra tra il controllo e
+/// l'apertura. Fallisce se l'apertura resta bloccata.
+#[cfg(unix)]
+fn senza_bloccarsi<T: Send + 'static>(
+    hook: fn(&Path),
+    prova: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        crate::faults::in_the_race_window(hook);
+        let _ = tx.send(prova());
+    });
+    rx.recv_timeout(Duration::from_secs(10))
+        .expect("apertura bloccata su una FIFO messa dopo il controllo")
+}
+
+#[cfg(unix)]
+#[test]
+fn file_sostituito_dopo_il_controllo_rifiutato_senza_bloccarsi() {
+    // E7 del verificatore, in modo deterministico: la FIFO arriva esattamente tra
+    // `symlink_metadata` e l'apertura. Prima di `O_NONBLOCK` l'apertura restava bloccata.
+    let t = Tmp::new();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
+    let id = aggiungi(&mut v, dati(100, 1));
+    v.lock();
+    let dir = t.vault();
+    for hook in [
+        sostituisci_con_fifo as fn(&Path),
+        sostituisci_con_collegamento,
+    ] {
+        // `vault`, aperto in lettura. Senza `.lock`, che `unlock` crea senza controllo, la
+        // prima apertura controllata è quella di `vault`.
+        fs::remove_file(dir.join(".lock")).unwrap();
+        let d = dir.clone();
+        let r = senza_bloccarsi(hook, move || unlock(&d, &pw(PASSWORD)).err());
+        assert_eq!(r, Some(VaultError::NotAVault));
+        ripristina(&dir.join(VAULT_FILE));
+
+        // `.lock`, aperto in scrittura: c'è già, quindi passa per il controllo.
+        let d = dir.clone();
+        let r = senza_bloccarsi(hook, move || unlock(&d, &pw(PASSWORD)).err());
+        assert_eq!(r, Some(VaultError::NotAVault));
+        ripristina(&dir.join(".lock"));
+
+        // Un `.bpatt`. L'aggancio scatta alla prima apertura controllata dopo `unlock`.
+        let v = unlock(&dir, &pw(PASSWORD)).unwrap();
+        let r = senza_bloccarsi(hook, move || v.read_attachment(id).err());
+        assert_eq!(r, Some(VaultError::AttachmentCorrupted));
+        ripristina(&bpatt(&dir, id));
+    }
+    let v = unlock(&dir, &pw(PASSWORD)).unwrap();
+    assert_eq!(v.read_attachment(id).unwrap().expose(), &dati(100, 1)[..]);
+}
