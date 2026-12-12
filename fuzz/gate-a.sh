@@ -13,9 +13,13 @@ max_len() {
     case "$1" in
         header) echo 8192 ;;     # intestazione di 572 byte + coda; il seme è di 4684
         payload) echo 65536 ;;   # 16 blocchi da 4 KiB, oltre mille voci nell'indice
-        bpatt) echo 135168 ;;    # 76 + testo in chiaro oltre 65 536 byte, dove Padmé cambia passo
+        bpatt) echo 139264 ;;    # 76 + testo in chiaro oltre 131 072 byte, dove Padmé passa da 2048 a 4096
     esac
 }
+# cargo-fuzz usa AddressSanitizer, che tiene in quarantena 256 MiB di memoria liberata: con
+# -rss_limit_mb=512 payload si fermerebbe per "out-of-memory" senza nessuna perdita vera
+# (senza quarantena resta sui 41 MB). 64 MiB lasciano il limite a misurare la memoria usata.
+export ASAN_OPTIONS="${ASAN_OPTIONS:+$ASAN_OPTIONS:}quarantine_size_mb=64"
 for target in header payload bpatt; do
     mkdir -p "corpus/$target"
     cp -n "seeds/$target/"* "corpus/$target/" 2>/dev/null || true

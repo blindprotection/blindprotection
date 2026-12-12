@@ -94,12 +94,13 @@ jobs:
       - name: Esegui i target
         working-directory: fuzz
         run: |
-          # -max_len esplicito, come in gate-a.sh (design §10.1).
+          # -max_len esplicito e quarantena di ASan ridotta, come in gate-a.sh (design §10.1).
+          export ASAN_OPTIONS=quarantine_size_mb=64
           for target in header payload bpatt; do
             case "$target" in
               header) max_len=8192 ;;
               payload) max_len=65536 ;;
-              bpatt) max_len=135168 ;;
+              bpatt) max_len=139264 ;;
             esac
             mkdir -p "corpus/$target"
             cp seeds/"$target"/* "corpus/$target/" 2>/dev/null || true

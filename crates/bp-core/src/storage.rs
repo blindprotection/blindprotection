@@ -227,8 +227,9 @@ pub(crate) fn sync_dir(_dir: &Path) -> io::Result<()> {
 /// Esito della scrittura del file `vault`.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum WriteOutcome {
-    /// Nulla è cambiato: `vault` e copie sono quelli di prima. Restano al massimo file
-    /// temporanei, che il salvataggio successivo riconosce e toglie.
+    /// `vault` è quello di prima e nessuna copia è persa; il passo 1 può solo aver completato
+    /// la rotazione di un salvataggio precedente. Restano al massimo file temporanei, che il
+    /// salvataggio successivo riconosce e toglie.
     NotWritten(VaultError),
     /// Il nuovo `vault` è al suo posto. `synced` è falso se il `rename` ha segnalato un
     /// errore, se la rotazione delle copie non è finita o se la cartella non si è sincronizzata.
@@ -250,7 +251,9 @@ pub(crate) enum WriteOutcome {
 /// 6. rotazione con soli `rename`: `bak2 → bak3`, `bak1 → bak2`, `bak1.tmp → bak1`;
 /// 7. fsync della cartella.
 ///
-/// Prima del passo 5 le copie non si toccano: un salvataggio fallito non ne perde nessuna.
+/// Nei passi 2–4 le copie non si toccano, e il passo 1 le sposta solo per completare la
+/// rotazione di un salvataggio precedente, senza toglierne nessuna: un salvataggio fallito
+/// non perde copie.
 /// Un'interruzione in qualsiasi punto lascia un `vault` valido, il vecchio o il nuovo.
 pub(crate) fn write_atomic(
     dir: &Path,

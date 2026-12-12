@@ -36,7 +36,7 @@ Famiglia.bpvault/            permessi 0700 (Unix)
 
 Durante un salvataggio compaiono per poco anche `vault.tmp`, `vault.bak1.tmp` (§8) e `allegati/<id>.tmp` (§7.4). Se un'interruzione li lascia sul disco, il salvataggio o l'apertura successivi li riconoscono e li tolgono.
 
-**Creazione atomica.** `create` costruisce la cassaforte in una cartella nascosta accanto a quella finale, `.bpv-creazione-<16 cifre esadecimali casuali>`. Il nome temporaneo non contiene quello della cassaforte, così un nome lungo fino al massimo del file system (255 byte) resta valido. Nella cartella temporanea vanno: la cartella stessa (0700), `allegati/`, `vault` scritto e sincronizzato, e infine l'`fsync` della cartella. Poi un solo `rename` la mette al suo posto, seguito da `fsync` della cartella che la contiene, e solo allora si prende il blocco su `.lock` (su Windows una cartella con file aperti non si può rinominare). Un'interruzione lascia quindi la cassaforte completa oppure nessuna cassaforte, mai una cartella a metà che non si apre e non si può ricreare. Se l'interruzione arriva prima del `rename`, resta la cartella nascosta: contiene una cassaforte vuota, con la password scelta, e si può cancellare. Se l'`fsync` della cartella che la contiene non riesce, `create` restituisce `SavedNotSynced` (§8): la cassaforte esiste, ma uno spegnimento improvviso potrebbe farla sparire.
+**Creazione atomica.** `create` costruisce la cassaforte in una cartella nascosta accanto a quella finale, `.bpv-creazione-<16 cifre esadecimali casuali>`. Il nome temporaneo non contiene quello della cassaforte, così un nome lungo fino al massimo del file system (255 byte) resta valido. Nella cartella temporanea vanno: la cartella stessa (0700), `allegati/`, `vault` scritto e sincronizzato, e infine l'`fsync` della cartella. Poi un solo `rename` la mette al suo posto, seguito da `fsync` della cartella che la contiene, e solo allora si prende il blocco su `.lock` (su Windows una cartella con file aperti non si può rinominare). Un'interruzione lascia quindi la cassaforte completa oppure nessuna cassaforte, mai una cartella a metà che non si apre e non si può ricreare. Se l'interruzione arriva prima del `rename`, resta la cartella nascosta: contiene una cassaforte vuota, con la password scelta, e si può cancellare. Se l'`fsync` della cartella che la contiene non riesce, `create` restituisce `SavedNotSynced` (§8): la cassaforte esiste, ma uno spegnimento improvviso potrebbe farla sparire. Se dopo il `rename` non riesce il blocco su `.lock` (`AlreadyOpen`, perché un'altra istanza l'ha aperta in quell'istante, oppure `Io`), `create` restituisce l'errore ma la cassaforte esiste già, completa: si apre con `unlock`.
 
 **Solo file regolari.** `vault`, `.lock` e i `.bpatt` devono essere file regolari, e `allegati/` una cartella vera. Una FIFO bloccherebbe l'apertura per sempre; un collegamento simbolico porterebbe a leggere o a bloccare un file fuori dalla cassaforte. I controlli sono due:
 
@@ -241,18 +241,19 @@ Un orfano può nascere anche ripristinando a mano una copia vecchia. Per questo 
 | Contenuto, nomi dei documenti, tipi | nascosti | nascosti (i nomi dei file sono casuali) |
 | Numero di documenti | nascosto | **visibile** |
 | Dimensione di ogni documento | nascosta | **approssimativa**, con il padding Padmé (sotto) |
-| Quando è stato aggiunto un documento | nascosto | data di modifica costante, ma **la data di creazione resta visibile** su alcuni file system (vedi sotto) |
+| Quando è stato aggiunto un documento | nascosto | date di modifica e di accesso costanti, ma su ogni file system resta visibile almeno una data che lo rivela (vedi sotto) |
 | Dimensione totale | visibile, arrotondata | visibile, arrotondata |
 | Presenza di uno slot di recupero | visibile (tipo dello slot) | visibile (tipo dello slot) |
 
-**Date dei file.** Le date di modifica e di accesso dei `.bpatt` sono costanti (§7.2). Alcune date però un'app non le può cambiare:
+**Date dei file.** Le date di modifica e di accesso dei `.bpatt` sono costanti (§7.2). Le altre dipendono dal file system:
 
-- la **data di creazione** (birth time) su APFS (macOS, iOS), NTFS (Windows) ed ext4, btrfs, f2fs (Linux, Android);
-- su Unix, la data dell'ultimo cambio dell'inode (`ctime`).
+- **APFS** (macOS, iOS): quando la data di modifica viene portata prima della data di creazione, il sistema porta indietro anche questa, quindi anche la data di creazione diventa il 1° gennaio 2000 (verificato). Resta visibile solo la `ctime`, la data dell'ultimo cambio dell'inode, che nessuna app può impostare.
+- **NTFS** (Windows): la data di creazione resta quella vera, perché bp-core non la imposta. Si potrebbe impostare, ma è fuori dalla v1.
+- **ext4, btrfs, f2fs** (Linux, Android): la data di creazione (birth time) e la `ctime` restano quelle vere; nessuna delle due si può impostare.
 
-Su questi file system chi ha accesso al disco vede quindi quando è stato aggiunto ciascun allegato.
+Chi ha accesso al disco vede quindi sempre quando è stato aggiunto ciascun allegato: su APFS dalla `ctime`, altrove anche dalla data di creazione.
 
-**Data di accesso su Linux e Android.** Dopo la scrittura la data di accesso è costante, ma ogni lettura la può aggiornare. Con l'opzione `relatime`, predefinita su Linux e Android, il sistema la aggiorna alla prima lettura dopo una modifica e poi al massimo una volta al giorno. Chi ha accesso al disco può quindi capire **quando un documento è stato aperto** l'ultima volta, almeno al giorno. Su macOS (APFS) e su Windows la data di accesso di norma non si aggiorna in lettura. Aprire i file con `O_NOATIME` eviterebbe l'aggiornamento su Linux, ma richiede codice specifico per piattaforma (e funziona solo se il processo è proprietario del file): lo valuteremo con l'app Android.
+**Data di accesso su Linux e Android.** Dopo la scrittura la data di accesso è costante, ma ogni lettura la può aggiornare. Con l'opzione `relatime`, predefinita su Linux, il sistema la aggiorna alla prima lettura dopo una modifica e poi al massimo una volta al giorno. Chi ha accesso al disco può quindi capire **quando un documento è stato aperto** l'ultima volta, almeno al giorno. Su Android dipende da come il produttore monta la partizione dei dati: spesso con `noatime`, che non aggiorna mai la data di accesso, ma non è garantito. Su macOS (APFS) e su Windows la data di accesso di norma non si aggiorna in lettura. Aprire i file con `O_NOATIME` eviterebbe l'aggiornamento su Linux, ma richiede codice specifico per piattaforma (e funziona solo se il processo è proprietario del file): lo valuteremo con l'app Android.
 
 **Padding degli allegati: Padmé.** Arrotondare a 4 KiB non basta per i documenti. Un PDF standard (per esempio le condizioni di polizza di una certa compagnia) ha una dimensione esatta riconoscibile, e con precisione di 4 KiB si potrebbe indovinare di quale documento si tratta. Padmé è un arrotondamento pubblicato (Nikitin et al., PURBs, 2019) che spreca al massimo circa il 12 % e lascia trapelare pochissimo della dimensione reale. È solo aritmetica sulla lunghezza, non una primitiva crittografica.
 
@@ -269,7 +270,7 @@ Padmé si applica a `n + 8`, cioè ai dati più il campo `u64 lunghezza reale` c
 7. `fsync` della cartella.
 8. Si eliminano i file degli allegati rimossi da almeno 3 salvataggi (§7.4), **solo se i passi 5–7 sono riusciti tutti**: solo allora si sa che nessuna `vault.bakN` li cita più.
 
-Fino al passo 4 le copie non si toccano: **un salvataggio fallito non perde nessuna copia**, e nessuna copia resta mai troncata, perché si scrive sempre su un file temporaneo e poi si rinomina.
+Nei passi 2–4 le copie non si toccano. Il passo 1 può spostarle, ma solo per completare la rotazione di un salvataggio **precedente** il cui `rename` era già riuscito, e senza toglierne nessuna. Quindi **un salvataggio fallito non perde nessuna copia**, e nessuna copia resta mai troncata, perché si scrive sempre su un file temporaneo e poi si rinomina.
 
 **Solo se c'è qualcosa da salvare.** `UnlockedVault` tiene due indicatori:
 
@@ -283,7 +284,7 @@ Fino al passo 4 le copie non si toccano: **un salvataggio fallito non perde ness
 | Che cosa è successo | Esito | Stato in memoria |
 | --- | --- | --- |
 | tutto riuscito | `Ok(Saved)` | aggiornato |
-| errore nei passi 1–4, o `rename` fallito e `vault` riletto uguale a prima | errore (`Io`, …); `vault` e copie sono quelli di prima | invariato; `add_attachment` toglie il file appena scritto |
+| errore nei passi 1–4, o `rename` fallito e `vault` riletto uguale a prima | errore (`Io`, …); `vault` è quello di prima e nessuna copia è persa (il passo 1 può averne completato la rotazione precedente) | invariato; `add_attachment` toglie il file appena scritto |
 | `rename` riuscito, poi errore nella rotazione o nell'`fsync`; oppure `rename` con errore ma `vault` riletto già nuovo | `Ok(SavedNotSynced)`: la modifica è attiva (con `change_password` vale già la nuova password), l'interfaccia mostra un avviso; il salvataggio successivo completa le copie | aggiornato; nessun file di allegato eliminato |
 | `rename` con errore e `vault` che non si rilegge | errore `ReopenRequired` | invariato; nessun file cancellato; ogni ulteriore modifica dà `ReopenRequired` finché la cassaforte non viene chiusa e riaperta |
 
@@ -474,7 +475,7 @@ Nei test Argon2 usa parametri bassi, possibili solo con `#[cfg(test)]`. Per le c
 | `payload` | byte arbitrari come testo in chiaro del contenuto | nessun panic; se il parsing riesce, riserializzare dà esattamente gli stessi byte |
 | `bpatt` (passo B) | byte arbitrari come file allegato | nessun panic; stessa verifica di andata e ritorno sull'intestazione |
 
-Tutti i target girano con `-rss_limit_mb=512`, così anche un'allocazione eccessiva conta come errore, e con un `-max_len` esplicito: 8 192 byte per `header`, 65 536 per `payload`, 135 168 per `bpatt`. Senza, libFuzzer userebbe la lunghezza del seme più grande e non proverebbe mai contenuti più lunghi. Il corpus iniziale si genera dai file validi dei test.
+Tutti i target girano con `-rss_limit_mb=512`, così anche un'allocazione eccessiva conta come errore, con la quarantena di AddressSanitizer ridotta a 64 MiB (`ASAN_OPTIONS=quarantine_size_mb=64`: con i 256 MiB predefiniti la memoria trattenuta da ASan supera da sola il limite), e con un `-max_len` esplicito: 8 192 byte per `header`, 65 536 per `payload`, 139 264 per `bpatt`. Senza, libFuzzer userebbe la lunghezza del seme più grande e non proverebbe mai contenuti più lunghi. Per `bpatt` il valore copre il confine di Padmé a 131 072 byte: fino a lì il passo è 2048, da lì 4096, e la prima lunghezza oltre il confine, 135 168 byte, sta nel limite anche con i 76 byte dell'intestazione. Il corpus iniziale si genera dai file validi dei test.
 
 **Criterio per il Gate A:** in locale, ogni target gira **almeno un'ora senza errori**. In CI ogni push esegue 60 secondi per target, come controllo veloce.
 
@@ -507,7 +508,12 @@ Revisione 2:
 - **Copie dopo `change_password`.** Le copie `bakN` restano apribili con la vecchia password finché non vengono eliminate (§7.5).
 - **Fase 4.** Rimuovere uno slot di recupero non toglie a chi ha la chiave privata l'accesso alle copie vecchie del file.
 - **Metadati del file system.** Il nome della cartella e le date dei file restano visibili; su Linux e Android anche quando un allegato è stato aperto (§7.6).
-- **La chiave monouso di Poly1305 non viene azzerata.** XChaCha20-Poly1305 ricava da ogni coppia (chiave, nonce) una chiave monouso per il tag, presa dal primo blocco del flusso ChaCha20. `chacha20poly1305` 0.11.0 azzera la copia temporanea di questa chiave, ma non lo stato di `Poly1305` che la contiene: la sua feature `zeroize` non attiva quella di `poly1305` 0.9.1, che pure esiste (è una feature implicita). Lo stato vive sullo stack per la durata di una cifratura o decifratura e poi resta lì finché altre chiamate non lo sovrascrivono. **Rischio reale:** chi riesce a leggere quella memoria (dump di un crash, swap, accesso al processo) ottiene la chiave monouso dell'ultimo file cifrato o decifrato. Non ottiene la DEK né la chiave dell'allegato, e non può decifrare nulla: ChaCha20 non lascia risalire alla chiave dal flusso. Può però calcolare un tag valido per una versione **modificata di quel solo file, con lo stesso nonce**, e quindi cambiare alla cieca bit del testo in chiaro senza che l'apertura se ne accorga. Gli servono anche l'accesso in scrittura al disco e la conoscenza della posizione dei dati da cambiare. Chi legge la memoria mentre la cassaforte è aperta trova comunque la DEK, che è molto peggio; e chi scrive sul disco può già rimettere una versione vecchia e valida (rollback, sopra). Il rischio in più è quindi piccolo. Si può eliminare senza nuove crate, dichiarando `poly1305` (già presente nell'albero delle dipendenze) con la feature `zeroize`: serve l'approvazione della modifica al `Cargo.toml` (regola 2).
+- **La chiave monouso di Poly1305 non viene azzerata.** XChaCha20-Poly1305 ricava da ogni coppia (chiave, nonce) una chiave monouso per il tag, fatta di due metà: `r` e `s`. La prende dal primo blocco del flusso ChaCha20. `chacha20poly1305` 0.11.0 azzera la copia temporanea di questa chiave, ma non lo stato di `Poly1305` che la contiene: la sua feature `zeroize` non attiva quella di `poly1305` 0.9.1. Lo stato vive sullo stack e lì resta finché altre chiamate non lo sovrascrivono.
+  - **Che cosa è stato misurato** (revisione 2, scansione dello stack dopo una cifratura):
+    - in una build release su arm64 resta sullo stack solo `s`, in due copie; `r` non è mai stato trovato;
+    - attivando anche la feature `zeroize` di `poly1305`, `s` resta comunque, perché le copie nascono quando il compilatore sposta lo stato, non al suo `Drop`. Quella feature quindi **non** elimina il residuo, e il `Cargo.toml` resta com'è.
+  - **Rischio reale.** Chi riesce a leggere quella memoria (dump di un crash, swap, accesso al processo) non ottiene la DEK né la chiave di un allegato, e non può decifrare nulla: ChaCha20 non lascia risalire alla chiave dal flusso. Con `r` e `s` insieme, invece, potrebbe calcolare un tag valido per una versione **modificata di quel solo file, con lo stesso nonce**: cambiare alla cieca bit del testo cifrato e anche i dati associati, cioè l'intestazione, senza che l'apertura se ne accorga. Con il solo `s`, che è ciò che resta nella build misurata, non può. Quale metà resti dipende però da come il compilatore dispone lo stato, che può cambiare con un'altra versione o un'altra piattaforma: il rischio va considerato presente.
+  - **Perché è piccolo.** Gli servirebbero anche l'accesso in scrittura al disco e la conoscenza della posizione dei dati da cambiare. Chi legge la memoria mentre la cassaforte è aperta trova comunque la DEK, che è molto peggio; e chi scrive sul disco può già rimettere una versione vecchia e valida (rollback, sopra).
 
 ---
 
@@ -519,3 +525,4 @@ Revisione 2:
 | 2 | 11/12/2026 | Tabella di 4 slot e vault_id (intestazione da 144 a 572 byte, +428); allegati in file separati; la cassaforte diventa una cartella. Approvata. |
 | 2.1 | 11/12/2026 | Senza cambiare il formato: fuzzing (§10.1), azzeramento della memoria (§9.1), HPKE come schema preferito per la fase 4, date costanti dei `.bpatt`, password in JavaScript tra i limiti (§12). |
 | 2.2 | 11/12/2026 | Correzioni dopo la revisione indipendente. Memoria di Argon2 e chiavi in `Box` azzerati (§9.1); esiti dei salvataggi e copie mai perse (§8); creazione atomica e solo file regolari (§2); massimo di m_cost a 256 MiB (§4, unica modifica che restringe il formato); `OutOfMemory`; `save` senza modifiche non scrive; data di accesso su Linux e Android (§7.6). |
+| 2.3 | 12/12/2026 | Correzioni dopo la seconda verifica, senza cambiare il formato. `save` senza modifiche ritenta solo l'`fsync` (§8); apertura con `O_NONBLOCK` e `O_NOFOLLOW` (§2); nome temporaneo fisso in `create`; `orphan_count` con `ReopenRequired`; crash simulati e test spia rafforzato (§9.1, §10); date su APFS (§7.6), Poly1305 misurato (§12), `-max_len` di `bpatt` a 139 264. |

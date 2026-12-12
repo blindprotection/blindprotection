@@ -138,9 +138,11 @@ fn encrypt_file(
 ///
 /// # Errors
 /// `AlreadyExists` se `dir` esiste già, `WeakParams` con parametri fuori dai limiti,
-/// `OutOfMemory`, `Io` o `Rng` se il sistema non risponde. Con un errore non resta nulla,
-/// né in `dir` né nella cartella temporanea; con `AlreadyOpen` (un'altra istanza ha aperto
-/// la cassaforte nell'istante tra il `rename` e il blocco) la cassaforte esiste.
+/// `OutOfMemory`, `Io` o `Rng` se il sistema non risponde. Con un errore prima del
+/// `rename` non resta nulla, né in `dir` né nella cartella temporanea. Gli errori del
+/// blocco su `.lock`, che si prende dopo il `rename`, arrivano invece con la cassaforte già
+/// al suo posto: `AlreadyOpen` (un'altra istanza l'ha aperta in quell'istante) o `Io`. In
+/// quel caso la si apre con [`unlock`].
 pub fn create(
     dir: &Path,
     password: &Password,
@@ -440,7 +442,10 @@ impl UnlockedVault {
     ///
     /// # Errors
     /// `ModifiedOnDisk` se un altro programma ha cambiato il file; `ReopenRequired`;
-    /// `TooLarge`; `Io`; `Rng`. Con un errore, `vault` e copie sono quelli di prima.
+    /// `TooLarge`; `Io`; `Rng`. Con questi errori `vault` è quello di prima e nessuna copia
+    /// è persa; può solo essersi completata la rotazione delle copie di un salvataggio
+    /// precedente. Fa eccezione `ReopenRequired` dopo un esito sconosciuto: allora non si sa
+    /// se su disco ci sia il `vault` vecchio o il nuovo.
     pub fn save(&mut self) -> Result<SaveOutcome, VaultError> {
         if self.needs_reopen {
             return Err(VaultError::ReopenRequired);

@@ -7,8 +7,9 @@
 //! - nessun segreto in log, errori o panic;
 //! - niente `unwrap()` / `expect()` nel codice di produzione.
 
-// Nessun `unsafe` nella libreria. Solo la build dei test lo consente, e solo nel modulo
-// dell'allocatore spia (memory_tests.rs), che verifica l'azzeramento della memoria.
+// Nessun `unsafe` nella libreria. Solo la build dei test lo consente, e solo in tre punti
+// marcati `allow(unsafe_code)`: l'allocatore spia (memory_tests.rs), che verifica
+// l'azzeramento della memoria, `libc::mkfifo` (tests.rs) e `libc::fcntl` (test di storage.rs).
 #![cfg_attr(not(test), forbid(unsafe_code))]
 #![cfg_attr(test, deny(unsafe_code))]
 
