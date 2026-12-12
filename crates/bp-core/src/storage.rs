@@ -1,12 +1,12 @@
 //! Cartella della cassaforte, blocco, scrittura atomica e copie (design §2, §8).
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::Path;
 
 use crate::crypto::NONCE_LEN;
 use crate::error::VaultError;
-use crate::faults::{Fault, fault};
+use crate::faults::{self, Fault, fault};
 use crate::format::{CONTENT_NONCE_OFFSET, HEADER_LEN, MAX_VAULT_FILE_LEN};
 
 pub(crate) const VAULT_FILE: &str = "vault";
@@ -238,6 +238,20 @@ pub(crate) fn write_atomic(
     WriteOutcome::Written { synced }
 }
 
+/// Ritenta la conferma di un salvataggio il cui `rename` è riuscito ma che non è stato
+/// sincronizzato (design §8): solo l'`fsync` della cartella, senza scrivere né ruotare.
+///
+/// `false` se l'`fsync` non riesce, oppure se la rotazione delle copie è rimasta a metà
+/// (`vault.bak1.tmp` c'è ancora): quella la completa il prossimo salvataggio con modifiche.
+pub(crate) fn retry_dir_sync(dir: &Path) -> bool {
+    if exists(&dir.join(BACKUP_TMP)).unwrap_or(true) {
+        return false;
+    }
+    fault(Fault::DirSyncAfterRename)
+        .and_then(|()| sync_dir(dir))
+        .is_ok()
+}
+
 /// Passi 1–4 di [`write_atomic`]: nulla di visibile cambia su disco.
 fn prepare(dir: &Path, bytes: &[u8], current: Option<&[u8; NONCE_LEN]>) -> Result<(), VaultError> {
     if let Some(current) = current {
@@ -251,7 +265,7 @@ fn prepare(dir: &Path, bytes: &[u8], current: Option<&[u8; NONCE_LEN]>) -> Resul
     {
         fault(Fault::TmpWrite)?;
         let mut file = create_private(&tmp)?;
-        file.write_all(bytes)?;
+        faults::write_all(Fault::TmpWrite, &mut file, bytes)?;
         file.sync_all()?;
     }
 
@@ -261,7 +275,7 @@ fn prepare(dir: &Path, bytes: &[u8], current: Option<&[u8; NONCE_LEN]>) -> Resul
         fault(Fault::BackupCopy)?;
         let mut source = open_regular(&dir.join(VAULT_FILE), VaultError::ModifiedOnDisk)?;
         let mut copy = create_private(&backup)?;
-        io::copy(&mut source, &mut copy)?;
+        faults::copy(Fault::BackupCopy, &mut source, &mut copy)?;
         copy.sync_all()?;
     }
 

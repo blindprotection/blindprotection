@@ -1,7 +1,6 @@
 //! API pubblica della cassaforte (design §5, §8, §9).
 
 use std::collections::HashSet;
-use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File};
 use std::io;
@@ -33,9 +32,12 @@ pub struct UnlockedVault {
     payload: Payload,
     /// Un salvataggio ha avuto esito sconosciuto: niente più modifiche fino alla riapertura.
     needs_reopen: bool,
-    /// Ci sono modifiche non ancora salvate, oppure l'ultimo salvataggio non è stato
-    /// confermato su disco: `save` deve scrivere. Altrimenti `save` non tocca nulla.
+    /// Ci sono modifiche non ancora scritte: `save` deve scrivere.
     dirty: bool,
+    /// L'ultimo `rename` è riuscito ma il salvataggio non è stato confermato (`fsync` della
+    /// cartella o rotazione delle copie non riusciti): `save` senza modifiche ritenta solo
+    /// l'`fsync`, senza riscrivere né ruotare (design §8).
+    unsynced: bool,
 }
 
 /// Esito di un'operazione che ha salvato il file `vault`.
@@ -126,7 +128,7 @@ fn encrypt_file(
 /// Crea una nuova cassaforte nella cartella `dir`, che non deve esistere.
 ///
 /// La cassaforte si costruisce in una cartella temporanea nascosta accanto a `dir`
-/// (`.<nome>.creazione-<casuale>`), completa e sincronizzata; poi un solo `rename` la
+/// (`.bpv-creazione-<casuale>`), completa e sincronizzata; poi un solo `rename` la
 /// mette al suo posto e si sincronizza la cartella che la contiene. Un'interruzione non
 /// lascia mai una cassaforte a metà al posto di `dir`. Il `rename` non sostituisce mai
 /// una cartella che contiene qualcosa.
@@ -152,21 +154,20 @@ pub fn create(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
-    let name = dir
-        .file_name()
-        .ok_or(VaultError::Io(io::ErrorKind::InvalidInput))?;
+    if dir.file_name().is_none() {
+        return Err(VaultError::Io(io::ErrorKind::InvalidInput));
+    }
     let parent = match dir.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
+    // Il nome temporaneo non contiene quello della cassaforte: un nome lungo fino al
+    // massimo del file system (255 byte) resta valido.
     let suffix: String = crypto::random_array::<8>()?
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    let mut staging_name = OsString::from(".");
-    staging_name.push(name);
-    staging_name.push(format!(".creazione-{suffix}"));
-    let staging = parent.join(staging_name);
+    let staging = parent.join(format!(".bpv-creazione-{suffix}"));
 
     storage::create_vault_dir(&staging)?;
     let (header, dek, payload) = match build_vault(&staging, password, params) {
@@ -202,6 +203,7 @@ pub fn create(
         payload,
         needs_reopen: false,
         dirty: false,
+        unsynced: false,
     };
     Ok((vault, outcome))
 }
@@ -292,6 +294,7 @@ pub fn unlock(dir: &Path, password: &Password) -> Result<UnlockedVault, VaultErr
         payload,
         needs_reopen: false,
         dirty: false,
+        unsynced: false,
     })
 }
 
@@ -393,8 +396,10 @@ impl UnlockedVault {
             WriteOutcome::Written { synced } => {
                 self.header = header;
                 self.payload.generation = generation;
-                // Un salvataggio non confermato va ripetuto: il prossimo `save` scrive.
-                self.dirty = !synced;
+                // Il `rename` è riuscito: le modifiche sono scritte. Se non è confermato,
+                // il prossimo `save` senza modifiche ritenta solo l'`fsync`.
+                self.dirty = false;
+                self.unsynced = !synced;
                 if let Some(dek) = new_dek {
                     self.dek = dek;
                 }
@@ -429,8 +434,9 @@ impl UnlockedVault {
     /// Ricifra il contenuto con un nonce nuovo e lo salva in modo atomico.
     /// Non richiede la password e non riesegue Argon2.
     ///
-    /// Senza modifiche dall'ultimo salvataggio confermato non scrive nulla e non ruota le
-    /// copie: con il salvataggio automatico le copie restano versioni diverse.
+    /// Senza modifiche non scrive nulla e non ruota le copie: con il salvataggio automatico
+    /// le copie restano versioni diverse. Se l'ultimo salvataggio non era confermato, ritenta
+    /// solo l'`fsync` della cartella: `Saved` se riesce, altrimenti di nuovo `SavedNotSynced`.
     ///
     /// # Errors
     /// `ModifiedOnDisk` se un altro programma ha cambiato il file; `ReopenRequired`;
@@ -440,6 +446,16 @@ impl UnlockedVault {
             return Err(VaultError::ReopenRequired);
         }
         if !self.dirty {
+            if !self.unsynced {
+                return Ok(SaveOutcome::Saved);
+            }
+            // Confermare permette di eliminare i file rimossi: solo se `vault` è il nostro.
+            self.ensure_not_modified()?;
+            if !storage::retry_dir_sync(&self.dir) {
+                return Ok(SaveOutcome::SavedNotSynced);
+            }
+            self.unsynced = false;
+            self.collect_removed();
             return Ok(SaveOutcome::Saved);
         }
         self.ensure_writable()?;
@@ -604,12 +620,19 @@ impl UnlockedVault {
         persisted.into_result()
     }
 
-    /// Numero di file in `allegati/` che l'indice non cita (design §7.4).
-    /// Non vengono mai cancellati in automatico.
+    /// Numero di file in `allegati/` che l'indice non cita (design §7.4): né tra gli
+    /// allegati né tra i rimossi in attesa di eliminazione. Non vengono mai cancellati
+    /// in automatico.
     ///
     /// # Errors
-    /// `Io` se la cartella non si legge.
+    /// `ReopenRequired` dopo un salvataggio con esito sconosciuto; `NotAVault` se
+    /// `allegati/` non è una cartella vera; `Io` se la cartella non si legge.
     pub fn orphan_count(&self) -> Result<usize, VaultError> {
+        // Dopo un esito sconosciuto non si sa quale `vault` sia su disco: un `.bpatt` che
+        // per la memoria è orfano potrebbe essere citato dal file.
+        if self.needs_reopen {
+            return Err(VaultError::ReopenRequired);
+        }
         let known: HashSet<[u8; 16]> = self
             .payload
             .attachments

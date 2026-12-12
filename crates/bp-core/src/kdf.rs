@@ -88,10 +88,9 @@ pub(crate) fn derive_kek(
     let mut kek = crypto::zeroed_key();
     argon
         .hash_password_into_with_memory(normalized.as_bytes(), salt, &mut kek[..], &mut memory[..])
-        .map_err(|e| match e {
-            argon2::Error::OutOfMemory => VaultError::OutOfMemory,
-            _ => VaultError::WeakParams,
-        })?;
+        // Con la memoria già allocata, argon2 0.6.0 può restituire solo errori sugli
+        // ingressi (parametri, salt, lunghezza della chiave): mai `OutOfMemory`.
+        .map_err(|_| VaultError::WeakParams)?;
     Ok(kek)
 }
 

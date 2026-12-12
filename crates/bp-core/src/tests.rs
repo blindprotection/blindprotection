@@ -1137,7 +1137,7 @@ fn vettore_di_prova_v1_con_allegato() {
 
 // ================================================ esiti dei salvataggi (errori simulati)
 
-use crate::faults::{Fault, inject_faults};
+use crate::faults::{Fault, SimulatedCrash, fail_always, inject_crash, inject_faults};
 use crate::storage::BACKUP_TMP;
 
 const PRIMA_DEL_RENAME: [Fault; 4] = [
@@ -1302,9 +1302,10 @@ fn allegati_con_errori_prima_e_dopo_il_rename() {
         let (id, esito) = v.add_attachment(SecretBytes::new(dati(10, 3))).unwrap();
         assert_eq!(esito, SaveOutcome::SavedNotSynced, "{guasto:?}");
         assert_eq!(v.read_attachment(id).unwrap().expose(), &dati(10, 3)[..]);
-        // Un salvataggio completo chiude la rotazione rimasta a metà: altrimenti il guasto
-        // successivo scatterebbe lì, prima del `rename`.
-        assert_eq!(v.save(), Ok(SaveOutcome::Saved));
+        // Un salvataggio con modifiche chiude la rotazione rimasta a metà: altrimenti il
+        // guasto successivo scatterebbe lì, prima del `rename`. (Un `save` a vuoto non
+        // ruota: ritenta solo l'`fsync`.)
+        modifica_e_salva(&mut v);
         inject_faults(&[guasto]);
         assert_eq!(v.remove_attachment(id), Ok(SaveOutcome::SavedNotSynced));
         assert_eq!(v.tombstones_for_tests().len(), 1);
@@ -1332,6 +1333,9 @@ fn esito_sconosciuto_chiede_di_riaprire_e_non_cancella_nulla() {
         "il file dell'allegato è stato tolto"
     );
     assert_eq!(v.save().err(), Some(VaultError::ReopenRequired));
+    // Per la memoria il `.bpatt` appena scritto è orfano, ma il `vault` su disco lo cita:
+    // niente numero, che un futuro "elimina orfani" userebbe (revisione 2, N6).
+    assert_eq!(v.orphan_count(), Err(VaultError::ReopenRequired));
     assert_eq!(
         v.change_password(&pw(PASSWORD), &pw("nuova"), PARAMS).err(),
         Some(VaultError::ReopenRequired)
@@ -1342,6 +1346,7 @@ fn esito_sconosciuto_chiede_di_riaprire_e_non_cancella_nulla() {
     );
     v.lock();
     let v = unlock(&t.vault(), &pw(PASSWORD)).unwrap();
+    assert_eq!(v.orphan_count(), Ok(0));
     let elenco = v.attachments();
     assert_eq!(elenco.len(), 1);
     assert_eq!(
@@ -1608,18 +1613,26 @@ fn save_senza_modifiche_non_scrive_e_non_ruota_le_copie() {
 }
 
 #[test]
-fn dopo_un_salvataggio_non_confermato_save_riscrive() {
+fn dopo_un_salvataggio_non_confermato_save_ritenta_solo_l_fsync() {
     let t = Tmp::new();
     let mut v = con_tre_copie(&t.vault());
     inject_faults(&[Fault::DirSyncAfterRename]);
     v.set_records(SecretBytes::new(b"nuova".to_vec()));
     assert_eq!(v.save(), Ok(SaveOutcome::SavedNotSynced));
     let generazione = v.generation_for_tests();
-    // Nessuna modifica nuova, ma il salvataggio precedente non era confermato: si riscrive.
+    let prima = istantanea(&t.vault());
+    // Nessuna modifica nuova: il `rename` era riuscito, quindi non si riscrive né si
+    // ruota; si ritenta l'`fsync` della cartella, che ora riesce.
     assert_eq!(v.save(), Ok(SaveOutcome::Saved));
-    assert_eq!(v.generation_for_tests(), generazione + 1);
+    assert_eq!(v.generation_for_tests(), generazione);
+    assert_eq!(istantanea(&t.vault()), prima);
     assert_eq!(v.save(), Ok(SaveOutcome::Saved));
-    assert_eq!(v.generation_for_tests(), generazione + 1);
+    assert_eq!(istantanea(&t.vault()), prima);
+    v.lock();
+    assert_eq!(
+        records_of(&unlock(&t.vault(), &pw(PASSWORD)).unwrap()),
+        b"nuova"
+    );
 }
 
 // Le FIFO si provano in tests/file_speciali.rs, un binario separato: crearle richiede di
@@ -1733,4 +1746,203 @@ fn remove_attachment_con_modifica_esterna_non_cambia_nulla() {
     assert!(v.tombstones_for_tests().is_empty());
     assert_eq!(v.read_attachment(a).unwrap().expose(), &dati(300, 1)[..]);
     assert!(bpatt(&t.vault(), a).exists());
+}
+
+// ================================================== revisione 2: salvataggi e creazione
+
+/// Contenuti di `vault` e delle tre copie, che devono esserci tutti.
+fn vault_e_tre_copie(dir: &Path) -> [Vec<u8>; 4] {
+    istantanea(dir).map(|f| f.expect("manca vault o una copia"))
+}
+
+#[test]
+fn fsync_della_cartella_sempre_fallito_non_riscrive_ne_ruota() {
+    // E5 del verificatore: un file system su cui l'`fsync` delle cartelle dopo il `rename`
+    // non riesce mai. Prima, ogni `save` a vuoto riscriveva e ruotava: dopo dieci, le tre
+    // copie erano identiche e il file rimosso non veniva mai eliminato.
+    let t = Tmp::new();
+    let mut v = con_tre_copie(&t.vault());
+    let a = aggiungi(&mut v, dati(200, 3));
+    assert_eq!(v.remove_attachment(a), Ok(SaveOutcome::Saved));
+    let rimosso_a = v.generation_for_tests();
+
+    fail_always(&[Fault::DirSyncAfterRename]);
+    for i in 0..3 {
+        // Le modifiche si scrivono e ruotano le copie, ma non sono confermate.
+        let g = v.generation_for_tests();
+        v.set_records(SecretBytes::new(format!("non confermata {i}").into_bytes()));
+        assert_eq!(v.save(), Ok(SaveOutcome::SavedNotSynced));
+        assert_eq!(v.generation_for_tests(), g + 1);
+    }
+    assert!(v.generation_for_tests() >= rimosso_a + 3);
+    // Mai eliminato senza conferma: le copie potrebbero non essere su disco.
+    assert!(bpatt(&t.vault(), a).exists());
+
+    let prima = vault_e_tre_copie(&t.vault());
+    let generazione = v.generation_for_tests();
+    for _ in 0..10 {
+        assert_eq!(v.save(), Ok(SaveOutcome::SavedNotSynced));
+    }
+    // Nessuna scrittura e nessuna rotazione.
+    assert_eq!(vault_e_tre_copie(&t.vault()), prima);
+    assert_eq!(v.generation_for_tests(), generazione);
+    assert!(bpatt(&t.vault(), a).exists());
+    nessun_temporaneo(&t.vault());
+
+    // L'`fsync` torna a funzionare: il `save` a vuoto conferma, sempre senza scrivere, e
+    // solo ora il file rimosso si elimina.
+    fail_always(&[]);
+    assert_eq!(v.save(), Ok(SaveOutcome::Saved));
+    assert_eq!(vault_e_tre_copie(&t.vault()), prima);
+    assert_eq!(v.generation_for_tests(), generazione);
+    assert!(!bpatt(&t.vault(), a).exists());
+    assert_eq!(v.save(), Ok(SaveOutcome::Saved));
+    assert_eq!(ogni_copia_trova_i_suoi_allegati(&t, &t.vault()), 4);
+}
+
+#[test]
+fn salvataggio_non_confermato_e_modifica_esterna() {
+    let t = Tmp::new();
+    let mut v = con_tre_copie(&t.vault());
+    inject_faults(&[Fault::DirSyncAfterRename]);
+    v.set_records(SecretBytes::new(b"nuova".to_vec()));
+    assert_eq!(v.save(), Ok(SaveOutcome::SavedNotSynced));
+    // Prima di confermare (e quindi di eliminare file) si ricontrolla il disco.
+    rimetti_la_copia(&t.vault());
+    let prima = istantanea(&t.vault());
+    assert_eq!(v.save(), Err(VaultError::ModifiedOnDisk));
+    assert_eq!(istantanea(&t.vault()), prima);
+}
+
+#[test]
+fn rotazione_a_meta_completata_solo_dal_salvataggio_con_modifiche() {
+    let t = Tmp::new();
+    let mut v = con_tre_copie(&t.vault());
+    let prima = vault_e_tre_copie(&t.vault());
+    inject_faults(&[Fault::RotateBak2]);
+    v.set_records(SecretBytes::new(b"versione 4".to_vec()));
+    assert_eq!(v.save(), Ok(SaveOutcome::SavedNotSynced));
+    assert!(t.vault().join(BACKUP_TMP).exists());
+    let a_meta = istantanea(&t.vault());
+    let generazione = v.generation_for_tests();
+
+    // Senza modifiche: nessuna rotazione, nemmeno per completare quella rimasta a metà.
+    for _ in 0..3 {
+        assert_eq!(v.save(), Ok(SaveOutcome::SavedNotSynced));
+    }
+    assert_eq!(istantanea(&t.vault()), a_meta);
+    assert!(t.vault().join(BACKUP_TMP).exists());
+    assert_eq!(v.generation_for_tests(), generazione);
+
+    // La prima modifica completa la rotazione e poi salva: nessuna copia persa.
+    v.set_records(SecretBytes::new(b"versione 5".to_vec()));
+    assert_eq!(v.save(), Ok(SaveOutcome::Saved));
+    nessun_temporaneo(&t.vault());
+    let dopo = istantanea(&t.vault()).map(Option::unwrap);
+    assert_eq!(dopo[2], prima[0], "bak2 = versione 3");
+    assert_eq!(dopo[3], prima[1], "bak3 = versione 2");
+    assert_eq!(v.generation_for_tests(), generazione + 1);
+}
+
+#[test]
+fn create_con_nomi_lunghi_e_percorsi_strani() {
+    // E6 del verificatore: con `.<nome>.creazione-…` un nome oltre 227 byte superava il
+    // massimo del file system (255 byte).
+    let t = Tmp::new();
+    for lunghezza in [228usize, 240, 255] {
+        let dir = t.root.join("a".repeat(lunghezza));
+        nuova(&dir, &pw(PASSWORD)).lock();
+        unlock(&dir, &pw(PASSWORD)).unwrap();
+    }
+    // Barra finale: la cassaforte prende il nome senza barra.
+    let mut con_barra = t.root.join("con-barra").into_os_string();
+    con_barra.push("/");
+    nuova(Path::new(&con_barra), &pw(PASSWORD)).lock();
+    unlock(&t.root.join("con-barra"), &pw(PASSWORD)).unwrap();
+    let elementi = fs::read_dir(&t.root).unwrap().count();
+
+    // `nome/.` non è un nome valido per una cartella nuova: errore, e non resta nulla.
+    assert!(create(&t.root.join("punto").join("."), &pw(PASSWORD), PARAMS).is_err());
+    assert_eq!(fs::read_dir(&t.root).unwrap().count(), elementi);
+    assert!(!t.root.join("punto").exists());
+    // Nessuna cartella temporanea rimasta.
+    let temporanee = fs::read_dir(&t.root)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".bpv-creazione-")
+        })
+        .count();
+    assert_eq!(temporanee, 0);
+}
+
+/// Esegue `save` con un crash simulato: la cassaforte sparisce senza nessuna pulizia, come
+/// se il processo fosse terminato in quel momento.
+fn salva_con_crash(mut v: UnlockedVault, punto: Fault, scritti: u64) {
+    inject_crash(punto, scritti);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _ = v.save();
+    }));
+    let payload = r.expect_err("il crash simulato non è avvenuto");
+    assert!(payload.downcast_ref::<SimulatedCrash>().is_some());
+}
+
+/// 10a: scrittura parziale di `vault.tmp` (`TmpWrite`) o di `vault.bak1.tmp`
+/// (`BackupCopy`) seguita da un crash, con `scritti` byte arrivati su disco.
+fn crash_durante(punto: Fault, scritti: u64) {
+    let t = Tmp::new();
+    let mut v = con_tre_copie(&t.vault());
+    let prima = vault_e_tre_copie(&t.vault());
+    v.set_records(SecretBytes::new(b"mai salvata".to_vec()));
+    salva_con_crash(v, punto, scritti);
+
+    // `vault` e copie intatti; resta il file temporaneo troncato.
+    assert_eq!(istantanea(&t.vault()).map(Option::unwrap), prima);
+    let tmp = fs::read(t.vault().join(TMP_FILE)).unwrap();
+    if punto == Fault::TmpWrite {
+        assert_eq!(tmp.len() as u64, scritti);
+        assert!(!t.vault().join(BACKUP_TMP).exists());
+    } else {
+        let copia = fs::read(t.vault().join(BACKUP_TMP)).unwrap();
+        assert_eq!(copia.len() as u64, scritti);
+        assert_eq!(&copia[..], &prima[0][..copia.len()]);
+    }
+
+    // Alla riapertura vale la versione di prima; il salvataggio successivo toglie i
+    // temporanei e ruota le copie senza perderne nessuna.
+    let mut v = unlock(&t.vault(), &pw(PASSWORD)).unwrap();
+    assert_eq!(records_of(&v), b"versione 3");
+    v.set_records(SecretBytes::new(b"versione 4".to_vec()));
+    assert_eq!(v.save(), Ok(SaveOutcome::Saved));
+    nessun_temporaneo(&t.vault());
+    let dopo = istantanea(&t.vault()).map(Option::unwrap);
+    assert_eq!(
+        dopo[1..],
+        prima[..3],
+        "{punto:?}, {scritti} byte: copie perse"
+    );
+    v.lock();
+    assert_eq!(
+        records_of(&unlock(&t.vault(), &pw(PASSWORD)).unwrap()),
+        b"versione 4"
+    );
+}
+
+#[test]
+fn crash_durante_la_scrittura_di_vault_tmp() {
+    let n = HEADER_LEN as u64;
+    for scritti in [0, 1, 300, n - 1, n, n + 1, n + 2000, 4 * 1024] {
+        crash_durante(Fault::TmpWrite, scritti);
+    }
+}
+
+#[test]
+fn crash_durante_la_copia_in_bak1_tmp() {
+    let n = HEADER_LEN as u64;
+    for scritti in [0, 1, 300, n - 1, n, n + 1, n + 2000, 4 * 1024] {
+        crash_durante(Fault::BackupCopy, scritti);
+    }
 }

@@ -36,7 +36,7 @@ Famiglia.bpvault/            permessi 0700 (Unix)
 
 Durante un salvataggio compaiono per poco anche `vault.tmp`, `vault.bak1.tmp` (§8) e `allegati/<id>.tmp` (§7.4). Se un'interruzione li lascia sul disco, il salvataggio o l'apertura successivi li riconoscono e li tolgono.
 
-**Creazione atomica.** `create` costruisce la cassaforte in una cartella nascosta accanto a quella finale, `.<nome>.creazione-<16 cifre esadecimali casuali>`: cartella (0700), `allegati/`, `vault` scritto e sincronizzato, `fsync` della cartella. Poi un solo `rename` la mette al suo posto, seguito da `fsync` della cartella che la contiene, e solo allora si prende il blocco su `.lock` (su Windows una cartella con file aperti non si può rinominare). Un'interruzione lascia quindi la cassaforte completa oppure nessuna cassaforte, mai una cartella a metà che non si apre e non si può ricreare. Se l'interruzione arriva prima del `rename`, resta la cartella nascosta: contiene una cassaforte vuota, con la password scelta, e si può cancellare. Se l'`fsync` della cartella che la contiene non riesce, `create` restituisce `SavedNotSynced` (§8): la cassaforte esiste, ma uno spegnimento improvviso potrebbe farla sparire.
+**Creazione atomica.** `create` costruisce la cassaforte in una cartella nascosta accanto a quella finale, `.bpv-creazione-<16 cifre esadecimali casuali>`. Il nome temporaneo non contiene quello della cassaforte, così un nome lungo fino al massimo del file system (255 byte) resta valido. Nella cartella temporanea vanno: la cartella stessa (0700), `allegati/`, `vault` scritto e sincronizzato, e infine l'`fsync` della cartella. Poi un solo `rename` la mette al suo posto, seguito da `fsync` della cartella che la contiene, e solo allora si prende il blocco su `.lock` (su Windows una cartella con file aperti non si può rinominare). Un'interruzione lascia quindi la cassaforte completa oppure nessuna cassaforte, mai una cartella a metà che non si apre e non si può ricreare. Se l'interruzione arriva prima del `rename`, resta la cartella nascosta: contiene una cassaforte vuota, con la password scelta, e si può cancellare. Se l'`fsync` della cartella che la contiene non riesce, `create` restituisce `SavedNotSynced` (§8): la cassaforte esiste, ma uno spegnimento improvviso potrebbe farla sparire.
 
 **Solo file regolari.** Prima di aprire `vault`, `.lock` e i `.bpatt`, bp-core controlla con `symlink_metadata` (che non segue i collegamenti) che siano file regolari, e ripete il controllo sul file aperto. Una FIFO bloccherebbe la lettura per sempre; un collegamento simbolico porterebbe a leggere o a bloccare un file fuori dalla cassaforte. Anche `allegati/` deve essere una cartella vera. Errori: `NotAVault` per `vault`, `.lock` e `allegati/`, `AttachmentCorrupted` per un `.bpatt`.
 
@@ -90,7 +90,7 @@ Ogni slot comincia con 4 byte: `tipo` (u8) più 3 byte riservati, che devono val
 | 56 | 48 | DEK cifrata (32 byte) + tag (16 byte) |
 | 104 | 24 | zeri |
 
-**Massimo di m_cost: 256 MiB.** Ogni cassaforte v1 deve potersi aprire anche su un telefono con poca memoria libera. Il limite vale da subito perché restringerlo dopo renderebbe illeggibili cassaforti già create; alzarlo in una versione futura, invece, non rompe nulla. Se un dispositivo non ha la memoria per Argon2, l'errore è `OutOfMemory`, distinto da `WeakParams`: la memoria si riserva con `try_reserve_exact`, che fallisce senza interrompere il programma.
+**Massimo di m_cost: 256 MiB.** Ogni cassaforte v1 deve potersi aprire anche su un telefono con poca memoria libera. Il limite vale da subito perché restringerlo dopo renderebbe illeggibili cassaforti già create; alzarlo in una versione futura, invece, non rompe nulla. Se un dispositivo non ha la memoria per Argon2, l'errore è `OutOfMemory`, distinto da `WeakParams`: la memoria si riserva con `try_reserve_exact`, che fallisce senza interrompere il programma. Questo però succede solo se il sistema rifiuta la richiesta. Su Linux (quindi anche Android), con l'overcommit, e su iOS, con jetsam, il sistema di solito concede la memoria e poi **termina il processo** mentre Argon2 la riempie: l'app si chiude senza un errore da mostrare. Il massimo di 256 MiB serve anche a rendere improbabile questo caso.
 
 Dati associati (AAD) della DEK cifrata: i byte `0..28` dell'intestazione (magic, versione, flag, vault_id), poi l'indice dello slot (1 byte), poi i byte `0..56` dello slot. In v1 c'è **esattamente uno** slot password, sempre lo slot 0: così all'apertura Argon2 gira una volta sola.
 
@@ -266,7 +266,12 @@ Padmé si applica a `n + 8`, cioè ai dati più il campo `u64 lunghezza reale` c
 
 Fino al passo 4 le copie non si toccano: **un salvataggio fallito non perde nessuna copia**, e nessuna copia resta mai troncata, perché si scrive sempre su un file temporaneo e poi si rinomina.
 
-**Solo se c'è qualcosa da salvare.** `UnlockedVault` tiene un indicatore di modifica: lo accendono `set_records` e un salvataggio che finisce con `SavedNotSynced`, lo spegne un salvataggio confermato su disco. `save` senza modifiche restituisce `Ok(Saved)` senza scrivere e senza ruotare le copie: con il salvataggio automatico dell'interfaccia, le tre copie restano tre versioni diverse invece di diventare tre copie dello stesso contenuto. `add_attachment`, `remove_attachment` e `change_password` salvano sempre.
+**Solo se c'è qualcosa da salvare.** `UnlockedVault` tiene due indicatori:
+
+- **modifiche da scrivere**: lo accende `set_records` e lo spegne ogni `rename` riuscito, anche se poi l'`fsync` o la rotazione non riescono;
+- **salvataggio non confermato**: lo accende un salvataggio che finisce con `SavedNotSynced`, lo spegne un salvataggio confermato.
+
+`save` senza modifiche non scrive e non ruota mai le copie: con il salvataggio automatico dell'interfaccia, le tre copie restano tre versioni diverse invece di diventare tre copie dello stesso contenuto. Se l'ultimo salvataggio è confermato restituisce subito `Ok(Saved)`. Altrimenti controlla che `vault` sia ancora il suo (`ModifiedOnDisk`) e ritenta **solo l'`fsync` della cartella**: se riesce restituisce `Ok(Saved)` ed elimina i file rimossi che ne hanno diritto (§7.4), se non riesce restituisce di nuovo `Ok(SavedNotSynced)`. Se la rotazione delle copie era rimasta a metà (`vault.bak1.tmp` c'è ancora), non la completa: restituisce `SavedNotSynced`, e la completa il primo salvataggio con modifiche (passo 1). Così, su un file system dove l'`fsync` delle cartelle non riesce mai, le copie restano versioni diverse e nessun file viene eliminato senza conferma. `add_attachment`, `remove_attachment` e `change_password` salvano sempre.
 
 **Esiti.** `save`, `change_password`, `add_attachment` e `remove_attachment` restituiscono `SaveOutcome`:
 
@@ -326,7 +331,9 @@ impl UnlockedVault {
     pub fn remove_attachment(&mut self, id: AttachmentId) -> Result<SaveOutcome, VaultError>;
     /// Numero di file `.bpatt` in allegati/ che l'indice non cita (§7.4): né tra gli
     /// allegati né tra i rimossi in attesa di eliminazione, che non sono orfani.
-    /// Si eliminano solo con conferma dell'utente (API della fase 1).
+    /// Si eliminano solo con conferma dell'utente (API della fase 1). Dopo un esito
+    /// sconosciuto restituisce ReopenRequired: un file orfano per la memoria potrebbe
+    /// essere citato dal `vault` su disco.
     pub fn orphan_count(&self) -> Result<usize, VaultError>;
 
     /// Con `Ok` vale la nuova password, con un errore la vecchia; con `ReopenRequired`
@@ -414,8 +421,11 @@ Limiti, da dire apertamente:
 - `change_password`: la vecchia password non apre più; la DEK è cambiata (la vecchia `bak1` non si apre con la nuova password); gli allegati si leggono ancora e i loro file non sono cambiati.
 - Due `save` consecutivi producono nonce diversi e la generazione aumenta.
 - Atomicità: con un `.tmp` rimasto o un errore simulato, il `vault` originale resta apribile. Dopo 4 salvataggi esistono esattamente 3 copie.
+- Crash simulato a metà della scrittura di `vault.tmp` e a metà della copia in `vault.bak1.tmp`, con 0, 1, 300, 571, 572, 573, 2572 e 4096 byte arrivati su disco: `vault` e copie restano intatti, la riapertura dà la versione precedente, il salvataggio successivo toglie i temporanei e non perde nessuna copia. Il crash è un'interruzione (`resume_unwind`) senza nessun codice di pulizia.
 - `AlreadyOpen` con due aperture insieme; `ModifiedOnDisk` se il file cambia tra apertura e salvataggio, e in `add_attachment` se cambia mentre si scrive l'allegato (il file scritto viene tolto).
-- `save` senza modifiche non cambia nessun file; dopo un `SavedNotSynced` il `save` successivo riscrive.
+- `save` senza modifiche non cambia nessun file; dopo un `SavedNotSynced` ritenta solo l'`fsync`. Con l'`fsync` della cartella che fallisce sempre: dieci `save` a vuoto non cambiano nessun file, il file rimosso resta finché l'`fsync` non torna a funzionare, poi il `save` a vuoto conferma ed elimina. Una rotazione rimasta a metà la completa solo il salvataggio con modifiche.
+- `create` con nomi di 228, 240 e 255 byte e con la barra finale funziona; con `nome/.` dà errore e non lascia nulla.
+- `orphan_count` dopo un esito sconosciuto → `ReopenRequired`.
 - `create` interrotto da un errore simulato non lascia nulla, né la cassaforte né la cartella temporanea, e un nuovo tentativo riesce. `fsync` della cartella madre fallito → `SavedNotSynced`, cassaforte apribile.
 - `vault`, `.lock` e `.bpatt` sostituiti da un collegamento simbolico, una cartella o una FIFO → errore immediato, senza seguire il collegamento e senza bloccarsi; `allegati/` sostituita da un collegamento → errore, nessun file scritto altrove. Le FIFO si provano in un binario di test separato (`tests/file_speciali.rs`), perché crearle richiede di lanciare `mkfifo`.
 
