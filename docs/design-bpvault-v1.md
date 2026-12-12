@@ -401,7 +401,23 @@ Solo per il fuzzing, bp-core espone le funzioni di parsing dietro la feature `fu
 | Testo in chiaro da cifrare | si serializza in un `Zeroizing<Vec<u8>>` di capacità calcolata in anticipo, si cifra *in place* e poi si copia il solo testo cifrato | al drop |
 | Record e allegati aperti | `SecretBytes(Zeroizing<Vec<u8>>)` | al drop |
 
-**Verifica.** Il test `memory_tests::nessun_segreto_resta_nella_memoria_liberata` usa un allocatore spia, attivo solo nei test, che esamina ogni blocco nel momento in cui viene liberato. Fallisce se vi trova la DEK, una KEK, la chiave di un allegato, la password, i record o i dati di un allegato, oppure se un blocco della memoria di Argon2 non è tutto a zero. Copre creazione, aggiunta di sei allegati (con riallocazione dell'indice), lettura, rimozione, salvataggio, `change_password`, `lock` e riapertura. È l'unico codice `unsafe` di bp-core e non entra mai nell'app: la libreria resta `forbid(unsafe_code)`.
+**Verifica.** Il test `memory_tests::nessun_segreto_resta_nella_memoria_liberata` usa un allocatore spia, attivo solo nei test, che copia ogni blocco del heap nel momento in cui viene liberato. Che cosa misura:
+
+- **Segreti cercati**: le due password, i record, i dati dei sei allegati, le due DEK (prima e dopo `change_password`), le due KEK e le sei chiavi degli allegati. Diciannove in tutto, di ciascuno i primi 32 byte.
+- **Quando**: la ricerca avviene alla fine, in tutti i blocchi liberati dall'inizio del test. Conta quindi anche ciò che è stato liberato prima che il test conoscesse il segreto, come la DEK e la KEK durante `create` o la chiave di un allegato durante `add_attachment`.
+- **Copie della struttura**: la cassaforte aperta passa per il heap quattro volte, dopo `create`, dopo le aggiunte, dopo `change_password` e dopo `unlock`. Il blocco del `Box`, liberato subito, contiene la struttura byte per byte, quindi una chiave tenuta per valore invece che in un `Box` suo verrebbe trovata (con la DEK per valore il test trova 7 segreti).
+- **Memoria di Argon2**: ogni blocco della sua dimensione (72 KiB con i parametri del test) deve essere tutto a zero quando viene liberato.
+- **Operazioni coperte**: creazione, aggiunta di sei allegati (con riallocazione dell'indice), lettura, rimozione, salvataggio, `change_password`, `lock` e riapertura.
+- **Controlli dello spia**: prima della prova, verifica di trovare un segreto liberato prima di essere registrato, un segreto per valore in una struttura passata per il heap e un blocco "di Argon2" non azzerato.
+
+Che cosa **non** misura:
+
+- lo stack e i registri, dove restano per esempio lo stato di Poly1305 (§12) e i buffer temporanei interni di argon2;
+- la memoria ancora allocata alla fine del test;
+- un frammento di un segreto più corto di 32 byte, o una sua copia trasformata;
+- le copie fatte dal sistema operativo (swap, ibernazione).
+
+È l'unico codice `unsafe` di bp-core insieme a due funzioni dei test (`mkfifo` e `fcntl`, §10), e non entra mai nell'app: la libreria resta `forbid(unsafe_code)`.
 
 Limiti, da dire apertamente:
 

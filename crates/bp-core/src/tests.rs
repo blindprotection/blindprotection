@@ -82,13 +82,20 @@ fn vault_with(dir: &Path, records: &[u8]) {
     v.lock();
 }
 
-/// Cambia i record e salva: senza modifiche `save` non scrive.
+/// Cambia i record e salva: senza modifiche `save` non scrive. Verifica che il salvataggio
+/// abbia scritto davvero (la generazione aumenta), così nessun test si appoggia per sbaglio
+/// a un `save` a vuoto (E4 del verificatore).
 fn modifica_e_salva(v: &mut UnlockedVault) {
     let g = v.generation_for_tests();
     v.set_records(SecretBytes::new(
         format!("generazione {}", g + 1).into_bytes(),
     ));
     assert_eq!(v.save(), Ok(SaveOutcome::Saved));
+    assert_eq!(
+        v.generation_for_tests(),
+        g + 1,
+        "il salvataggio non ha scritto"
+    );
 }
 
 fn records_of(v: &UnlockedVault) -> Vec<u8> {
@@ -359,10 +366,15 @@ fn slot_di_recupero_conservato_e_change_password_rifiutato() {
     assert_eq!(v.save(), Ok(SaveOutcome::Saved));
     v.lock();
 
-    // L'apertura e il salvataggio funzionano e lo slot resta identico byte per byte.
+    // L'apertura e il salvataggio funzionano e lo slot resta identico byte per byte. Il
+    // salvataggio cambia davvero i record, quindi riscrive l'intestazione letta dal disco
+    // (con un `save` a vuoto non si riscriverebbe nulla: revisione 2, N4).
     let mut v = unlock(&t.vault(), &pw(PASSWORD)).unwrap();
     assert_eq!(records_of(&v), b"dati");
+    let generazione = v.generation_for_tests();
+    v.set_records(SecretBytes::new(b"altri dati".to_vec()));
     assert_eq!(v.save(), Ok(SaveOutcome::Saved));
+    assert_eq!(v.generation_for_tests(), generazione + 1);
     let file = read(&t.vault());
     assert_eq!(&file[156..284], &raw[..]);
 
@@ -445,9 +457,14 @@ fn change_password_con_password_attuale_sbagliata_non_cambia_nulla() {
     );
     assert_eq!(v.dek_for_tests(), dek);
     assert_eq!(read(&t.vault()), file);
-    assert_eq!(v.save(), Ok(SaveOutcome::Saved));
+    // Si salva ancora con la stessa chiave dati e si riapre con la vecchia password.
+    modifica_e_salva(&mut v);
+    assert_ne!(read(&t.vault()), file);
+    let attesi = records_of(&v);
     v.lock();
-    unlock(&t.vault(), &pw(PASSWORD)).unwrap();
+    let v = unlock(&t.vault(), &pw(PASSWORD)).unwrap();
+    assert_eq!(v.dek_for_tests(), dek);
+    assert_eq!(records_of(&v), attesi);
 }
 
 #[test]
@@ -968,9 +985,13 @@ fn orfani_conservati_e_tmp_eliminati() {
         .join(format!("{}.tmp", "ab".repeat(16)));
     fs::write(&tmp, b"scrittura interrotta").unwrap();
     assert_eq!(v.orphan_count().unwrap(), 1);
+    // Cinque salvataggi veri (ognuno cambia i record): nessuno tocca l'orfano.
+    let generazione = v.generation_for_tests();
     for _ in 0..5 {
-        assert_eq!(v.save(), Ok(SaveOutcome::Saved));
+        modifica_e_salva(&mut v);
+        assert!(attachments::path_of(&t.vault(), &orfano).exists());
     }
+    assert_eq!(v.generation_for_tests(), generazione + 5);
     v.lock();
 
     let v = unlock(&t.vault(), &pw(PASSWORD)).unwrap();
@@ -1271,9 +1292,13 @@ fn change_password_riuscito_anche_con_errore_dopo_il_rename() {
             Err(VaultError::Io(_))
         ));
         assert_eq!(v.dek_for_tests(), dek);
-        assert_eq!(v.save(), Ok(SaveOutcome::Saved));
+        // Il salvataggio successivo scrive davvero, con la vecchia chiave dati.
+        modifica_e_salva(&mut v);
+        let attesi = records_of(&v);
         v.lock();
-        unlock(&t.vault(), &pw(PASSWORD)).unwrap();
+        let v = unlock(&t.vault(), &pw(PASSWORD)).unwrap();
+        assert_eq!(v.dek_for_tests(), dek, "{guasto:?}");
+        assert_eq!(records_of(&v), attesi);
     }
 }
 
@@ -2034,4 +2059,34 @@ fn file_sostituito_dopo_il_controllo_rifiutato_senza_bloccarsi() {
     }
     let v = unlock(&dir, &pw(PASSWORD)).unwrap();
     assert_eq!(v.read_attachment(id).unwrap().expose(), &dati(100, 1)[..]);
+}
+
+#[test]
+fn orphan_count_non_conta_i_rimossi_in_attesa() {
+    // §10 lo dichiara (revisione 2, N10): un allegato rimosso resta su disco finché una
+    // copia lo cita, ma non è un orfano.
+    let t = Tmp::new();
+    let mut v = nuova(&t.vault(), &pw(PASSWORD));
+    let a = aggiungi(&mut v, dati(50, 1));
+    let b = aggiungi(&mut v, dati(50, 2));
+    assert_eq!(v.remove_attachment(a), Ok(SaveOutcome::Saved));
+    assert!(bpatt(&t.vault(), a).exists());
+    assert_eq!(v.tombstones_for_tests().len(), 1);
+    assert_eq!(v.orphan_count(), Ok(0));
+    // Anche dopo una riapertura, quando i rimossi si leggono dal disco.
+    v.lock();
+    let mut v = unlock(&t.vault(), &pw(PASSWORD)).unwrap();
+    assert_eq!(v.orphan_count(), Ok(0));
+    // Un orfano vero si conta, accanto al rimosso in attesa.
+    let orfano = crypto::random_array::<16>().unwrap();
+    let chiave = crypto::random_key().unwrap();
+    attachments::write(&t.vault(), &v.vault_id_for_tests(), &orfano, &chiave, b"x").unwrap();
+    assert_eq!(v.orphan_count(), Ok(1));
+    // Quando il rimosso viene eliminato, l'orfano resta l'unico contato.
+    for _ in 0..3 {
+        modifica_e_salva(&mut v);
+    }
+    assert!(!bpatt(&t.vault(), a).exists());
+    assert!(bpatt(&t.vault(), b).exists());
+    assert_eq!(v.orphan_count(), Ok(1));
 }

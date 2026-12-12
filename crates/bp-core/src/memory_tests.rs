@@ -1,16 +1,25 @@
 //! Test di sviluppo dell'azzeramento della memoria (design §9.1, CLAUDE.md regola 4).
 //!
-//! Un allocatore spia esamina ogni blocco **nel momento in cui viene liberato**: se contiene
-//! un segreto noto (DEK, KEK, chiavi degli allegati, password, record, dati di un allegato),
-//! qualcuno lo ha lasciato in memoria senza azzerarlo. Per la memoria di lavoro di Argon2,
-//! che è pseudocasuale, controlla invece che i blocchi di quella dimensione siano tutti a zero.
+//! Un allocatore spia copia ogni blocco **nel momento in cui viene liberato**. Alla fine del
+//! test cerca in tutte le copie ogni segreto noto (DEK, KEK, chiavi degli allegati, password,
+//! record, dati di un allegato): se ne trova uno, qualcuno lo ha lasciato in memoria senza
+//! azzerarlo. Cercando alla fine, conta anche ciò che è stato liberato prima che il test
+//! conoscesse il segreto: la DEK e la KEK durante `create`, la chiave di un allegato durante
+//! `add_attachment`. Per la memoria di lavoro di Argon2, che è pseudocasuale, controlla
+//! invece che i blocchi di quella dimensione siano tutti a zero.
+//!
+//! La cassaforte aperta passa più volte per il heap ([`attraverso_il_heap`]): il blocco del
+//! `Box`, liberato subito, contiene una copia byte per byte della struttura, quindi un
+//! segreto tenuto per valore nella struttura (invece che dietro un `Box` suo) verrebbe
+//! trovato.
 //!
 //! È l'unico punto di bp-core con `unsafe`, compilato solo nei test: un allocatore globale
 //! non si può scrivere senza. Lo spia guarda solo il thread del test che lo arma, così gli
 //! altri test, che girano in parallelo, non lo disturbano.
 //!
-//! Limiti: non vede la memoria che resta allocata, lo stack e i registri, né le copie fatte
-//! dal sistema operativo (swap, ibernazione).
+//! Limiti: non vede la memoria che resta allocata alla fine del test, lo stack e i registri,
+//! né le copie fatte dal sistema operativo (swap, ibernazione). Cerca i primi 32 byte di
+//! ogni segreto, così come sono: non trova un frammento più corto né una copia trasformata.
 
 #![allow(unsafe_code)]
 
@@ -30,14 +39,16 @@ struct Spy;
 const MAX_PATTERNS: usize = 32;
 const PATTERN_LEN: usize = 32;
 
-// Solo valori con inizializzazione `const` e senza `Drop`: l'accesso non alloca mai,
-// quindi si possono leggere dentro l'allocatore.
+// Valori con inizializzazione `const`: l'accesso non alloca, quindi si possono leggere dentro
+// l'allocatore. `FREED` ha un `Drop`: lo si tocca una prima volta in `arm`, fuori
+// dall'allocatore, così il distruttore del thread si registra lì.
 thread_local! {
+    /// Copia di ogni blocco liberato mentre lo spia è armato.
+    static FREED: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
     static ARMED: Cell<bool> = const { Cell::new(false) };
     static PATTERNS: RefCell<[[u8; PATTERN_LEN]; MAX_PATTERNS]> =
         const { RefCell::new([[0; PATTERN_LEN]; MAX_PATTERNS]) };
     static PATTERN_COUNT: Cell<usize> = const { Cell::new(0) };
-    static HITS: Cell<usize> = const { Cell::new(0) };
     static WATCH_SIZE: Cell<usize> = const { Cell::new(0) };
     static WATCHED_FREES: Cell<usize> = const { Cell::new(0) };
     static WATCHED_DIRTY: Cell<usize> = const { Cell::new(0) };
@@ -50,15 +61,8 @@ fn inspect(bytes: &[u8]) {
             WATCHED_DIRTY.with(|c| c.set(c.get() + 1));
         }
     }
-    let count = PATTERN_COUNT.with(Cell::get);
-    let Ok(patterns) = PATTERNS.try_with(|p| *p.borrow()) else {
-        return;
-    };
-    for pattern in patterns.iter().take(count) {
-        if bytes.windows(PATTERN_LEN).any(|w| w == pattern) {
-            HITS.with(|c| c.set(c.get() + 1));
-        }
-    }
+    // Lo spia è disarmato: la copia e l'eventuale riallocazione di `FREED` non passano di qui.
+    let _ = FREED.try_with(|f| f.borrow_mut().push(bytes.to_vec()));
 }
 
 // SAFETY: inoltra ogni richiesta all'allocatore di sistema senza cambiarla; `dealloc` legge
@@ -89,8 +93,9 @@ unsafe impl GlobalAlloc for Spy {
 static SPY: Spy = Spy;
 
 fn arm(watch_size: usize) {
+    disarm();
+    FREED.with(|f| f.borrow_mut().clear());
     PATTERN_COUNT.with(|c| c.set(0));
-    HITS.with(|c| c.set(0));
     WATCH_SIZE.with(|c| c.set(watch_size));
     WATCHED_FREES.with(|c| c.set(0));
     WATCHED_DIRTY.with(|c| c.set(0));
@@ -113,8 +118,32 @@ fn watch(secret: &[u8]) {
     });
 }
 
-fn hits() -> usize {
-    HITS.with(Cell::get)
+/// Disarma lo spia e cerca ogni segreto registrato in ogni blocco liberato da `arm`.
+/// Restituisce le coppie (blocco, segreto) trovate e il numero di blocchi esaminati.
+fn scan() -> (usize, usize) {
+    disarm();
+    let count = PATTERN_COUNT.with(Cell::get);
+    let patterns = PATTERNS.with(|p| *p.borrow());
+    FREED.with(|f| {
+        let freed = f.borrow();
+        let hits = freed
+            .iter()
+            .map(|block| {
+                patterns
+                    .iter()
+                    .take(count)
+                    .filter(|p| block.windows(PATTERN_LEN).any(|w| w == *p))
+                    .count()
+            })
+            .sum();
+        (hits, freed.len())
+    })
+}
+
+/// Sposta `value` in un `Box` e subito fuori: il blocco liberato contiene la struttura byte
+/// per byte. `black_box` impedisce al compilatore di eliminare l'allocazione.
+fn attraverso_il_heap<T>(value: T) -> T {
+    *std::hint::black_box(Box::new(value))
 }
 
 struct TmpDir(PathBuf);
@@ -169,22 +198,31 @@ fn nessun_segreto_resta_nella_memoria_liberata() {
     let argon_bytes = PARAMS.m_cost_kib as usize * mem::size_of::<Block>();
     assert_eq!(argon_bytes, 72 * 1024);
 
+    // Controlli dello spia, altrimenti il test non dimostrerebbe nulla. Deve trovare:
+    // - un segreto liberato prima di essere registrato;
+    // - un segreto tenuto per valore in una struttura passata per il heap (E3b del
+    //   verificatore: così si vedeva una DEK non in `Box`);
+    // - un blocco "di Argon2" non azzerato.
     arm(argon_bytes);
-
-    // Controlli dello spia: deve vedere un segreto lasciato in un blocco liberato
-    // e un blocco "di Argon2" non azzerato. Altrimenti il test non dimostrerebbe nulla.
     let esca = [0xC3u8; PATTERN_LEN];
-    watch(&esca);
     drop(esca.to_vec());
-    assert_eq!(hits(), 1, "lo spia non vede i blocchi liberati");
+    watch(&esca);
+    struct InChiaro([u8; PATTERN_LEN]);
+    let esca_per_valore = [0x3Cu8; PATTERN_LEN];
+    watch(&esca_per_valore);
+    let in_chiaro = attraverso_il_heap(InChiaro(esca_per_valore));
+    assert_eq!(in_chiaro.0, esca_per_valore);
     drop(vec![1u8; argon_bytes]);
+    let (trovati, _) = scan();
+    assert_eq!(trovati, 2, "lo spia non vede i blocchi liberati");
     assert_eq!(
         WATCHED_DIRTY.with(Cell::get),
         1,
         "lo spia non vede la memoria di Argon2"
     );
-    arm(argon_bytes);
 
+    // Da qui ogni blocco liberato si confronta, alla fine, con tutti i segreti.
+    arm(argon_bytes);
     watch(PASSWORD.as_bytes());
     watch(NEW_PASSWORD.as_bytes());
     watch(RECORDS);
@@ -192,9 +230,11 @@ fn nessun_segreto_resta_nella_memoria_liberata() {
         watch(&data_prefix(seed));
     }
 
-    // Creazione: Argon2 e DEK.
-    let (mut v, esito) = create(&dir, &Password::new(PASSWORD.to_owned()), PARAMS).unwrap();
+    // Creazione: Argon2 e DEK. I segreti si registrano dopo, ma valgono anche per i blocchi
+    // liberati durante `create`.
+    let (v, esito) = create(&dir, &Password::new(PASSWORD.to_owned()), PARAMS).unwrap();
     assert_eq!(esito, SaveOutcome::Saved);
+    let mut v = attraverso_il_heap(v);
     watch(&v.dek_for_tests());
     let kek = kdf::derive_kek(
         &Password::new(PASSWORD.to_owned()),
@@ -212,6 +252,7 @@ fn nessun_segreto_resta_nella_memoria_liberata() {
         assert_eq!(esito, SaveOutcome::Saved);
         watch(&v.attachment_key_for_tests(usize::from(seed)));
     }
+    let mut v = attraverso_il_heap(v);
     let lettura = v.attachments()[3].id;
     drop(v.read_attachment(lettura).unwrap());
     let rimosso = v.attachments()[1].id;
@@ -229,6 +270,7 @@ fn nessun_segreto_resta_nella_memoria_liberata() {
         )
         .unwrap();
     assert_eq!(esito, SaveOutcome::Saved);
+    let v = attraverso_il_heap(v);
     watch(&v.dek_for_tests());
     let kek = kdf::derive_kek(
         &Password::new(NEW_PASSWORD.to_owned()),
@@ -241,17 +283,19 @@ fn nessun_segreto_resta_nella_memoria_liberata() {
     v.lock();
 
     // Riapertura: Argon2, parsing dell'indice e delle chiavi, lettura di un allegato.
-    let v = unlock(&dir, &Password::new(NEW_PASSWORD.to_owned())).unwrap();
+    let v = attraverso_il_heap(unlock(&dir, &Password::new(NEW_PASSWORD.to_owned())).unwrap());
     let id = v.attachments()[0].id;
     drop(v.read_attachment(id).unwrap());
     v.lock();
 
-    disarm();
+    let (trovati, blocchi) = scan();
     let liberati = WATCHED_FREES.with(Cell::get);
     let sporchi = WATCHED_DIRTY.with(Cell::get);
-    let trovati = hits();
     let segreti = PATTERN_COUNT.with(Cell::get);
-    assert!(segreti >= 15, "segreti registrati: {segreti}");
+    FREED.with(|f| f.borrow_mut().clear());
+    // 2 password, record, 6 dati, 2 DEK, 2 KEK, 6 chiavi di allegati.
+    assert_eq!(segreti, 19, "segreti registrati: {segreti}");
+    assert!(blocchi > 100, "blocchi liberati esaminati: {blocchi}");
     // create, KEK del test, change_password (2), KEK del test, unlock.
     assert!(liberati >= 6, "blocchi di Argon2 liberati: {liberati}");
     assert!(
