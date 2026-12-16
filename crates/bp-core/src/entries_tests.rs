@@ -1109,3 +1109,155 @@ fn i_semi_del_fuzzing_sono_record_validi() {
     }
     assert_eq!(seeds, 3);
 }
+
+// ---------------------------------------------------------------------------------------
+// NFC: sì per le classi elenco e dettaglio, no per i campi segreti (design fase 1, §1.6).
+
+/// "Caffè" con la è scomposta (e + accento grave combinante) e composta.
+const SCOMPOSTO: &str = "Caffe\u{300} d'orzo";
+const COMPOSTO: &str = "Caff\u{e8} d'orzo";
+
+/// I campi di testo libero, cioè senza scelta, data, IBAN o BIC.
+fn testo_libero(key: FieldKey) -> bool {
+    !matches!(
+        key,
+        F::DocumentType
+            | F::PolicyType
+            | F::IssueDate
+            | F::ExpiryDate
+            | F::RenewalDate
+            | F::Iban
+            | F::Bic
+    )
+}
+
+/// Valori validi per i campi obbligatori che non sono di testo libero.
+fn obbligatori(kind: EntryKind) -> Vec<(FieldKey, &'static str)> {
+    match kind {
+        K::Document => vec![(F::DocumentType, "patente")],
+        K::BankAccount => vec![(F::Iban, IBAN)],
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn nfc_nei_campi_elenco_e_dettaglio_non_nei_segreti() {
+    assert_ne!(SCOMPOSTO, COMPOSTO);
+    let mut verificati = (0, 0);
+    for kind in K::ALL {
+        let mut pairs = obbligatori(kind);
+        for &key in kind.fields().iter().filter(|k| testo_libero(**k)) {
+            pairs.push((key, SCOMPOSTO));
+        }
+        let mut e = Entries::new();
+        let id = e.add_at(kind, values(&pairs), 1).unwrap();
+        // Anche dopo la scrittura e la rilettura dei record.
+        let e = parse(&records(&e)).unwrap();
+        let entry = e.get(id).unwrap();
+        for &key in kind.fields().iter().filter(|k| testo_libero(**k)) {
+            if key.class() == FieldClass::Secret {
+                assert_eq!(entry.field(key), Some(SCOMPOSTO), "{key:?} come scritto");
+                verificati.1 += 1;
+            } else {
+                assert_eq!(entry.field(key), Some(COMPOSTO), "{key:?} in NFC");
+                verificati.0 += 1;
+            }
+        }
+    }
+    // Testo E o D: il titolo nei 5 tipi più 13 campi (2 della password, 2 del documento,
+    // 3 della polizza, 2 del conto, 4 del contatto). Segreti: le note nei 5 tipi, la password,
+    // il numero di documento e il numero di polizza.
+    assert_eq!(verificati, (5 + 13, 5 + 3));
+}
+
+#[test]
+fn nfc_anche_nelle_modifiche_e_nel_bic() {
+    let mut e = Entries::new();
+    let id = e
+        .add_at(
+            K::BankAccount,
+            values(&[(F::Title, "t"), (F::Iban, IBAN), (F::Bic, "bcit it mm")]),
+            1,
+        )
+        .unwrap();
+    e.update_at(
+        id,
+        values(&[(F::AccountHolder, SCOMPOSTO), (F::Notes, SCOMPOSTO)]),
+        2,
+    )
+    .unwrap();
+    let entry = e.get(id).unwrap();
+    assert_eq!(entry.field(F::AccountHolder), Some(COMPOSTO));
+    assert_eq!(entry.field(F::Notes), Some(SCOMPOSTO));
+    assert_eq!(entry.field(F::Bic), Some("BCITITMM"));
+    // Il titolo già in NFC resta identico.
+    assert_eq!(entry.field(F::Title), Some("t"));
+}
+
+#[test]
+fn una_password_scomposta_resta_byte_per_byte() {
+    // "é" scomposta e composta sono due password diverse per un sito: nessuna si converte.
+    for password in [
+        "cafe\u{301}-segreto",
+        "caf\u{e9}-segreto",
+        "\u{212b}ngstr\u{f6}m",
+    ] {
+        let mut e = Entries::new();
+        let id = e
+            .add_at(
+                K::Password,
+                values(&[(F::Title, "t"), (F::Password, password)]),
+                1,
+            )
+            .unwrap();
+        let e = parse(&records(&e)).unwrap();
+        assert_eq!(
+            e.get(id).unwrap().field(F::Password).map(str::as_bytes),
+            Some(password.as_bytes())
+        );
+    }
+}
+
+#[test]
+fn limiti_contati_dopo_la_nfc() {
+    // 200 "è" scomposte: 400 caratteri scritti, 200 dopo la NFC. Il titolo li accetta.
+    let mut e = Entries::new();
+    let id = e
+        .add_at(
+            K::Password,
+            values(&[(F::Title, &"e\u{300}".repeat(200)), (F::Password, "p")]),
+            1,
+        )
+        .unwrap();
+    assert_eq!(
+        e.get(id).unwrap().field(F::Title),
+        Some("\u{e8}".repeat(200).as_str())
+    );
+    // Un campo segreto non si normalizza, quindi conta i caratteri come scritti.
+    assert_eq!(
+        add(
+            K::Password,
+            &[(F::Title, "t"), (F::Password, &"e\u{301}".repeat(501))]
+        ),
+        Err(invalid(&[(F::Password, FieldProblem::TooLong)]))
+    );
+}
+
+#[test]
+fn nfc_nei_record_letti() {
+    // Un campo elenco o dettaglio salvato non in NFC non è nella forma valida.
+    for key in [1u16, 10, 11] {
+        let e = with_field(raw(1), key, SCOMPOSTO.as_bytes());
+        assert_eq!(
+            parse(&raw_records(&[e])).err(),
+            Some(VaultError::Corrupted),
+            "chiave {key}"
+        );
+    }
+    // Un campo segreto non in NFC sì, e si riscrive identico.
+    for key in [2u16, 12] {
+        let bytes = raw_records(&[with_field(raw(1), key, SCOMPOSTO.as_bytes())]);
+        let e = parse(&bytes).unwrap();
+        assert_eq!(records(&e), bytes, "chiave {key}");
+    }
+}

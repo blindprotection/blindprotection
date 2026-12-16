@@ -95,7 +95,7 @@ Legenda delle classi (§1.3): **E** elenco, **D** dettaglio, **S** segreto.
 | email | D | no | 200 caratteri |
 | indirizzo | D | no | 500 caratteri |
 
-Tutti i testi sono UTF-8 validi e senza caratteri di controllo, salvo l'a capo nelle note. I limiti contano i caratteri, non i byte. I controlli (date, IBAN, valori ammessi) li fa bp-core quando la voce entra nella cassaforte, non l'interfaccia: l'interfaccia mostra solo l'errore che riceve.
+Tutti i testi sono UTF-8 validi e senza caratteri di controllo, salvo l'a capo nelle note. I limiti contano i caratteri, non i byte, dopo la normalizzazione (§1.6). I controlli (date, IBAN, valori ammessi) li fa bp-core quando la voce entra nella cassaforte, non l'interfaccia: l'interfaccia mostra solo l'errore che riceve.
 
 Per ora niente campi personalizzati: si possono aggiungere più avanti con una nuova versione dei record (§11, decisione 9).
 
@@ -163,11 +163,14 @@ Fissati con l'implementazione (passo A), dentro le regole del §1.4. Fanno parte
 - zero voci sono zero byte; un'intestazione con V = 0 è `Corrupted`;
 - voci in ordine crescente di id, allegati di una voce in ordine crescente di id, senza ripetizioni;
 - un campo non compilato non c'è: un valore di lunghezza zero è `Corrupted`;
-- IBAN e BIC si salvano già normalizzati, senza spazi e in maiuscolo; in altra forma sono `Corrupted`.
+- IBAN e BIC si salvano già normalizzati, senza spazi e in maiuscolo; in altra forma sono `Corrupted`;
+- i campi delle classi elenco e dettaglio si salvano in NFC; un valore non in NFC è `Corrupted`. I campi segreti no: si leggono e si riscrivono byte per byte.
 
 **Altri dettagli:**
 
-- **valori dall'interfaccia:** si salvano come arrivano, senza togliere spazi né cambiare maiuscole, salvo IBAN e BIC, che bp-core normalizza. Un valore vuoto vale "campo non compilato", anche in `entry_update`, dove toglie il campo;
+- **NFC sui campi elenco e dettaglio:** titoli, nomi utente, siti, banche, intestatari, compagnie, relazioni, telefoni, email, indirizzi e gli altri campi di classe E o D si normalizzano in NFC, così la stessa lettera scritta in forma composta o scomposta è lo stesso testo, anche per la ricerca;
+- **campi segreti esattamente come scritti:** note, password, numero di documento, numero di polizza e IBAN non passano per la NFC, perché una password di un sito va copiata byte per byte. L'IBAN ha solo la normalizzazione del §1.2: spazi tolti e maiuscolo, su caratteri che devono comunque essere ASCII;
+- **valori dall'interfaccia:** a parte queste normalizzazioni, si salvano come arrivano, senza togliere spazi né cambiare maiuscole. I limiti si contano dopo la normalizzazione. Un valore vuoto vale "campo non compilato", anche in `entry_update`, dove toglie il campo;
 - **campi obbligatori:** devono contenere almeno un carattere che non sia uno spazio;
 - **caratteri di controllo:** quelli della categoria Unicode Cc, compresi tabulazione e `\r`; l'a capo `\n` è ammesso solo nelle note;
 - **date:** anno da 0001 a 9999, giorno esistente nel calendario gregoriano;
@@ -527,4 +530,4 @@ Aggiunte richieste con l'approvazione: protezione della finestra e strumenti per
 | --- | --- | --- |
 | 0 | 16/12/2026 | Proposta: modello dei dati, confine, blocco, appunti, regole sul JavaScript, schermate minime. |
 | 1 | 16/12/2026 | Approvata con modifiche: elenco di password comuni in bp-core, avviso di versione precedente subito, dipendenze approvate tranne `arboard`, verificata e in attesa; aggiunti protezione della finestra, strumenti per sviluppatori disattivati, appunti universali di Apple, soglia della sospensione, accessibilità. |
-| 2 | 16/12/2026 | Passo A: codici e dettagli del formato dei record (§1.6); filtri dell'elenco delle password comuni (§5.2). Nessun cambiamento alle decisioni. |
+| 2 | 16/12/2026 | Passo A: codici e dettagli del formato dei record (§1.6), con la NFC sui campi elenco e dettaglio e i campi segreti esattamente come scritti; filtri dell'elenco delle password comuni (§5.2). Nessun cambiamento alle decisioni. |

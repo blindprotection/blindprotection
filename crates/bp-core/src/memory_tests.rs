@@ -319,6 +319,9 @@ const VOCE_PASSWORD_NUOVA: &str = "spia: la password cambiata del sito, idem";
 const VOCE_NOTE: &str = "spia: una nota con il PIN 0000\nsulla seconda riga";
 const VOCE_IBAN_SCRITTO: &str = "lc55 hemm 0001 0001 0012 0012 0002 3015";
 const VOCE_IBAN: &str = "LC55HEMM000100010012001200023015";
+/// Un campo di dettaglio scritto in forma scomposta: si salva in NFC, in una nuova stringa.
+const VOCE_INDIRIZZO_SCRITTO: &str = "Caffe\u{300} spia: indirizzo di casa da azzerare";
+const VOCE_INDIRIZZO: &str = "Caff\u{e8} spia: indirizzo di casa da azzerare";
 /// In minuscolo, così anche la copia in minuscolo di `check_password_rules` la contiene.
 const PRINCIPALE: &str = "spia: una frase lunga per la regola della password";
 
@@ -336,6 +339,8 @@ fn nessun_valore_delle_voci_resta_nella_memoria_liberata() {
         VOCE_NOTE,
         VOCE_IBAN_SCRITTO,
         VOCE_IBAN,
+        VOCE_INDIRIZZO_SCRITTO,
+        VOCE_INDIRIZZO,
         PRINCIPALE,
     ] {
         watch(s.as_bytes());
@@ -353,12 +358,14 @@ fn nessun_valore_delle_voci_resta_nella_memoria_liberata() {
             ],
         )
         .unwrap();
-    // L'IBAN scritto con spazi e in minuscolo si normalizza in una nuova stringa.
+    // L'IBAN scritto con spazi e in minuscolo e l'intestatario scritto in forma scomposta
+    // si normalizzano in nuove stringhe.
     voci.add(
         EntryKind::BankAccount,
         vec![
             (FieldKey::Title, valore("Conto")),
             (FieldKey::Iban, valore(VOCE_IBAN_SCRITTO)),
+            (FieldKey::AccountHolder, valore(VOCE_INDIRIZZO_SCRITTO)),
         ],
     )
     .unwrap();
@@ -399,7 +406,7 @@ fn nessun_valore_delle_voci_resta_nella_memoria_liberata() {
     let (trovati, blocchi) = scan();
     let segreti = PATTERN_COUNT.with(Cell::get);
     FREED.with(|f| f.borrow_mut().clear());
-    assert_eq!(segreti, 7, "segreti registrati: {segreti}");
+    assert_eq!(segreti, 9, "segreti registrati: {segreti}");
     assert!(blocchi > 20, "blocchi liberati esaminati: {blocchi}");
     assert_eq!(
         trovati,

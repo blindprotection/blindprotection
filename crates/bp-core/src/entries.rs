@@ -19,8 +19,9 @@
 //! - voci in ordine crescente di id, campi in ordine crescente di chiave, allegati in ordine
 //!   crescente di id, senza ripetizioni;
 //! - nessun valore vuoto: un campo non compilato non c'è;
-//! - ogni valore rispetta i controlli del suo campo, già normalizzato (IBAN e BIC senza spazi
-//!   e in maiuscolo), e i campi obbligatori ci sono sempre.
+//! - ogni valore rispetta i controlli del suo campo, già normalizzato: i campi delle classi
+//!   elenco e dettaglio in NFC, IBAN e BIC senza spazi e in maiuscolo; i campi segreti
+//!   esattamente come scritti. I campi obbligatori ci sono sempre.
 //!
 //! Il parsing rifiuta tutto il resto con `Corrupted`, così rileggere e riscrivere dà sempre
 //! gli stessi byte: è la proprietà che verifica il target di fuzzing `records`.
@@ -33,6 +34,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use unicode_normalization::{UnicodeNormalization, is_nfc};
 use zeroize::Zeroizing;
 
 use crate::crypto;
@@ -461,9 +463,23 @@ impl FieldKey {
         }
     }
 
-    /// IBAN e BIC: si tolgono gli spazi e si passa in maiuscolo. Gli altri valori restano
-    /// come sono. La nuova stringa ha già la capacità finale: nessuna riallocazione.
+    /// Se il valore si salva in NFC (design fase 1, §1.6): sì per le classi elenco e
+    /// dettaglio, così la stessa lettera scritta in forma composta o scomposta è lo stesso
+    /// testo; no per i campi segreti, che restano byte per byte come scritti, perché una
+    /// password di un sito va copiata esattamente.
+    const fn uses_nfc(self) -> bool {
+        !matches!(self.class(), FieldClass::Secret)
+    }
+
+    /// Porta il valore nella forma in cui si salva: NFC per le classi elenco e dettaglio;
+    /// per IBAN e BIC, in più, niente spazi e maiuscolo. Ogni nuova stringa ha già la
+    /// capacità finale: nessuna riallocazione.
     fn normalize(self, value: Zeroizing<String>) -> Zeroizing<String> {
+        let value = if self.uses_nfc() {
+            to_nfc(value)
+        } else {
+            value
+        };
         if !matches!(self.rule(), Rule::Iban | Rule::Bic) {
             return value;
         }
@@ -473,6 +489,20 @@ impl FieldKey {
         }
         out
     }
+}
+
+/// Il valore in NFC. Se lo è già, resta com'è, senza allocare.
+fn to_nfc(value: Zeroizing<String>) -> Zeroizing<String> {
+    if is_nfc(&value) {
+        return value;
+    }
+    // La NFC allunga un testo UTF-8 al massimo di 3 volte (come in `Password::normalized`).
+    let capacity = value.len().saturating_mul(3).saturating_add(16);
+    let mut out = Zeroizing::new(String::with_capacity(capacity));
+    for c in value.nfc() {
+        out.push(c);
+    }
+    out
 }
 
 /// Data `AAAA-MM-GG` esistente nel calendario gregoriano, dall'anno 1 al 9999.
@@ -733,6 +763,9 @@ impl Entry {
             }
             let text = std::str::from_utf8(r.take(len)?).map_err(|_| VaultError::Corrupted)?;
             key.check(text).map_err(|_| VaultError::Corrupted)?;
+            if key.uses_nfc() && !is_nfc(text) {
+                return Err(VaultError::Corrupted);
+            }
             let mut value = Zeroizing::new(String::with_capacity(len));
             value.push_str(text);
             fields.push((key, value));
