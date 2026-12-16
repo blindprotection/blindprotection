@@ -13,11 +13,13 @@
     "withGlobalTauri": false,
     "windows": [
       {
+        "label": "main",
         "title": "Blind Protection",
         "width": 1000,
         "height": 700,
         "minWidth": 380,
-        "minHeight": 560
+        "minHeight": 560,
+        "contentProtected": true
       }
     ],
     "security": {
