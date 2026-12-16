@@ -17,6 +17,9 @@
 //! non si può scrivere senza. Lo spia guarda solo il thread del test che lo arma, così gli
 //! altri test, che girano in parallelo, non lo disturbano.
 //!
+//! Un secondo test fa lo stesso con i valori delle voci (aggiunta, modifica, lettura e
+//! scrittura dei record) e con la password principale passata a `check_password_rules`.
+//!
 //! Limiti: non vede la memoria che resta allocata alla fine del test, lo stack e i registri,
 //! né le copie fatte dal sistema operativo (swap, ibernazione). Cerca i primi 32 byte di
 //! ogni segreto, così come sono: non trova un frammento più corto né una copia trasformata.
@@ -29,10 +32,14 @@ use std::path::PathBuf;
 use std::{fs, mem};
 
 use argon2::Block;
+use zeroize::Zeroizing;
 
 use crate::crypto::{self, KEY_LEN};
 use crate::kdf::{self, KdfParams};
-use crate::{Password, SaveOutcome, SecretBytes, create, unlock};
+use crate::{
+    Entries, EntryKind, FieldKey, Password, PasswordRuleError, SaveOutcome, SecretBytes,
+    check_password_rules, create, unlock,
+};
 
 struct Spy;
 
@@ -305,4 +312,99 @@ fn nessun_segreto_resta_nella_memoria_liberata() {
     );
     // Il controllo del tipo di chiave: 32 byte.
     assert_eq!(KEY_LEN, PATTERN_LEN);
+}
+
+const VOCE_PASSWORD: &str = "spia: la password di un sito, da azzerare";
+const VOCE_PASSWORD_NUOVA: &str = "spia: la password cambiata del sito, idem";
+const VOCE_NOTE: &str = "spia: una nota con il PIN 0000\nsulla seconda riga";
+const VOCE_IBAN_SCRITTO: &str = "lc55 hemm 0001 0001 0012 0012 0002 3015";
+const VOCE_IBAN: &str = "LC55HEMM000100010012001200023015";
+/// In minuscolo, così anche la copia in minuscolo di `check_password_rules` la contiene.
+const PRINCIPALE: &str = "spia: una frase lunga per la regola della password";
+
+#[test]
+fn nessun_valore_delle_voci_resta_nella_memoria_liberata() {
+    // Nessun controllo sui blocchi di una dimensione: qui non c'è Argon2.
+    arm(0);
+    // Controllo dello spia: un segreto liberato senza azzerarlo si trova.
+    let esca = [0xA5u8; PATTERN_LEN];
+    drop(esca.to_vec());
+    watch(&esca);
+    for s in [
+        VOCE_PASSWORD,
+        VOCE_PASSWORD_NUOVA,
+        VOCE_NOTE,
+        VOCE_IBAN_SCRITTO,
+        VOCE_IBAN,
+        PRINCIPALE,
+    ] {
+        watch(s.as_bytes());
+    }
+
+    let valore = |s: &str| Zeroizing::new(s.to_owned());
+    let mut voci = Entries::new();
+    let id = voci
+        .add(
+            EntryKind::Password,
+            vec![
+                (FieldKey::Title, valore("Posta")),
+                (FieldKey::Password, valore(VOCE_PASSWORD)),
+                (FieldKey::Notes, valore(VOCE_NOTE)),
+            ],
+        )
+        .unwrap();
+    // L'IBAN scritto con spazi e in minuscolo si normalizza in una nuova stringa.
+    voci.add(
+        EntryKind::BankAccount,
+        vec![
+            (FieldKey::Title, valore("Conto")),
+            (FieldKey::Iban, valore(VOCE_IBAN_SCRITTO)),
+        ],
+    )
+    .unwrap();
+    // Una modifica sostituisce il vecchio valore; una non valida scarta anche quello buono.
+    voci.update(id, vec![(FieldKey::Password, valore(VOCE_PASSWORD_NUOVA))])
+        .unwrap();
+    assert!(
+        voci.update(
+            id,
+            vec![
+                (FieldKey::Password, valore(VOCE_PASSWORD)),
+                (FieldKey::Website, valore("a\tb")),
+            ],
+        )
+        .is_err()
+    );
+    let mut voci = attraverso_il_heap(voci);
+
+    // Scrittura e lettura dei record.
+    let record = voci.to_records().unwrap();
+    let riletti = attraverso_il_heap(Entries::from_records(&record).unwrap());
+    assert_eq!(riletti.to_records().unwrap().expose(), record.expose());
+    drop(riletti);
+    drop(record);
+    drop(voci.remove(id).unwrap());
+    drop(voci);
+
+    // Regole sulla password principale: copia normalizzata e copia in minuscolo.
+    assert_eq!(
+        check_password_rules(&Password::new(PRINCIPALE.to_owned())),
+        Ok(())
+    );
+    assert_eq!(
+        check_password_rules(&Password::new("QWERTY123456".to_owned())),
+        Err(PasswordRuleError::Common)
+    );
+
+    let (trovati, blocchi) = scan();
+    let segreti = PATTERN_COUNT.with(Cell::get);
+    FREED.with(|f| f.borrow_mut().clear());
+    assert_eq!(segreti, 7, "segreti registrati: {segreti}");
+    assert!(blocchi > 20, "blocchi liberati esaminati: {blocchi}");
+    assert_eq!(
+        trovati,
+        1,
+        "oltre all'esca, segreti trovati in memoria liberata: {}",
+        trovati.saturating_sub(1)
+    );
 }
