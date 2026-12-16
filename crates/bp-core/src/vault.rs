@@ -304,6 +304,16 @@ pub fn unlock(dir: &Path, password: &Password) -> Result<UnlockedVault, VaultErr
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AttachmentId([u8; 16]);
 
+impl AttachmentId {
+    pub(crate) const fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+
+    pub(crate) const fn to_bytes(self) -> [u8; 16] {
+        self.0
+    }
+}
+
 /// Un allegato nell'indice: id e dimensione dei dati in chiaro.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AttachmentInfo {
@@ -336,6 +346,22 @@ impl Persisted {
 }
 
 impl UnlockedVault {
+    /// Identificativo della cassaforte: 16 byte casuali scelti alla creazione, scritti in
+    /// chiaro nell'intestazione. Non è un segreto; serve a riconoscere la stessa cassaforte
+    /// anche se il file viene spostato o copiato.
+    #[must_use]
+    pub fn vault_id(&self) -> [u8; 16] {
+        self.header.vault_id
+    }
+
+    /// Generazione del contenuto aperto o salvato per ultimo: cresce di 1 a ogni salvataggio
+    /// riuscito. Confrontata con quella vista in passato, rivela il ritorno a una versione
+    /// precedente della cassaforte (design fase 1, §3.5).
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.payload.generation
+    }
+
     /// I record della cassaforte (formato definito dalla fase 1).
     #[must_use]
     pub fn records(&self) -> &SecretBytes {
@@ -667,10 +693,6 @@ impl UnlockedVault {
         **self.dek
     }
 
-    pub(crate) fn generation_for_tests(&self) -> u64 {
-        self.payload.generation
-    }
-
     /// L'intestazione da modificare: il prossimo `save` la scrive.
     pub(crate) fn header_for_tests(&mut self) -> &mut Header {
         self.dirty = true;
@@ -683,10 +705,6 @@ impl UnlockedVault {
             .iter()
             .map(|t| (AttachmentId(t.id), t.removed_at))
             .collect()
-    }
-
-    pub(crate) fn vault_id_for_tests(&self) -> [u8; 16] {
-        self.header.vault_id
     }
 
     /// Copia della chiave di un allegato, sullo stack: nessuna allocazione.
