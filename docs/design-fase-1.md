@@ -555,6 +555,13 @@ Revisione 1 (16 dicembre 2026), con le modifiche richieste:
 
 Aggiunte richieste con l'approvazione: protezione della finestra e strumenti per sviluppatori (§2.8), appunti universali di Apple (§4 e §10), soglia della sospensione (§3.1), accessibilità minima (§6.5).
 
+Revisione 3 (16 dicembre 2026), approvata con le tre scelte proposte:
+
+11. **Lettura dei record:** severa sulla struttura e tollerante sul contenuto (§1.6).
+    - **In modifica** le regole del contenuto valgono solo per i campi che cambiano: gli altri restano come sono, anche se segnalati.
+    - **Un campo obbligatorio mancante** è una regola del contenuto: la voce si carica ed è da verificare.
+    - **I limiti di numero,** 10 000 voci e 1 000 allegati per voce, restano errori di struttura. Le lunghezze dei valori non hanno limiti in lettura oltre i byte presenti.
+
 ---
 
 ## Appendice A. Storia delle revisioni
@@ -564,4 +571,4 @@ Aggiunte richieste con l'approvazione: protezione della finestra e strumenti per
 | 0 | 16/12/2026 | Proposta: modello dei dati, confine, blocco, appunti, regole sul JavaScript, schermate minime. |
 | 1 | 16/12/2026 | Approvata con modifiche: elenco di password comuni in bp-core, avviso di versione precedente subito, dipendenze approvate, `arboard` solo per Windows e Linux, appunti di macOS con `objc2-app-kit` e "solo questo dispositivo"; aggiunti protezione della finestra, strumenti per sviluppatori disattivati, appunti universali di Apple, soglia della sospensione, accessibilità. |
 | 2 | 16/12/2026 | Passo A: codici e dettagli del formato dei record (§1.6), con la NFC sui campi elenco e dettaglio e i campi segreti esattamente come scritti; filtri dell'elenco delle password comuni (§5.2). Nessun cambiamento alle decisioni. |
-| 3 | 16/12/2026 | Lettura dei record severa sulla struttura e tollerante sul contenuto: i valori fuori regola si caricano così come sono e la voce è da verificare; le regole del contenuto valgono in aggiunta e, per i campi indicati, in modifica (§1.4, §1.6); avvisi nell'interfaccia (§2.3, §6.3). |
+| 3 | 16/12/2026 | Lettura dei record severa sulla struttura e tollerante sul contenuto: i valori fuori regola si caricano così come sono e la voce è da verificare; le regole del contenuto valgono in aggiunta e, per i campi indicati, in modifica (§1.4, §1.6); avvisi nell'interfaccia (§2.3, §6.3). Approvata con le tre scelte del §11, decisione 11. |
