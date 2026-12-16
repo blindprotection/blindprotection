@@ -1,6 +1,6 @@
 # Design: fase 1, la cassaforte nell'app
 
-Stato: **APPROVATO** con modifiche (revisione 1, 16 dicembre 2026), con i dettagli del formato dei record fissati nel passo A (revisione 2, §1.6). Le decisioni sono nel §11, la storia delle revisioni nell'appendice A.
+Stato: **APPROVATO** con modifiche (revisione 1, 16 dicembre 2026), salvo la dipendenza `arboard`, **in attesa di approvazione** (§9). I dettagli del formato dei record sono fissati nel passo A (revisione 2, §1.6). Le decisioni sono nel §11, la storia delle revisioni nell'appendice A.
 
 Si appoggia al formato `.bpvault` v1 e all'API di bp-core ([design-bpvault-v1.md](design-bpvault-v1.md)), che non cambiano. Il formato v1 lascia "opachi" i record dentro il file `vault`: questo documento ne definisce il contenuto (§1.4). A bp-core servono tre piccole aggiunte (§7). Le decisioni prese sono raccolte nel §11.
 
@@ -325,10 +325,12 @@ Non contiene nulla del contenuto. Chi ha accesso al disco vede però dove sta la
 - **Chi copia:** `field_copy` legge il valore nel Rust e lo mette negli appunti, quindi il JavaScript non lo vede mai. Vale per tutti i campi, anche D, così il comportamento è uniforme.
 - **Quando si svuotano:** dopo 30 secondi, al blocco e all'uscita dall'app.
 - **Solo se il contenuto è ancora il nostro:** prima di svuotare, il Rust confronta il contenuto attuale con la copia che tiene in un `Zeroizing<String>`. Se l'utente nel frattempo ha copiato altro, non lo cancella.
-- **Contenuto riservato:** si marca il contenuto come riservato, così gestori di appunti e cronologia lo saltano. Con `arboard` 3.7.0, verificato sul codice sorgente:
+- **Contenuto riservato:** si marca il contenuto come riservato, così gestori di appunti e cronologia lo saltano. Con `arboard` 3.7.0, ancora da approvare (§9), il supporto verificato sul codice sorgente è questo:
   - **macOS:** il tipo `org.nspasteboard.ConcealedType` (`exclude_from_history`), una convenzione rispettata dai gestori di appunti di terze parti;
   - **Windows:** i formati `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0` e `CanUploadToCloudClipboard = 0`, cioè niente monitoraggio, niente cronologia (Win+V) e niente appunti nel cloud;
-  - **Linux:** il solo suggerimento `x-kde-passwordManagerHint = secret`, rispettato da KDE e ignorato da GNOME. Senza la feature Wayland, sotto Wayland passa da XWayland. Il contenuto vive nel processo dell'app e sparisce quando l'app si chiude.
+  - **Linux:** il solo suggerimento `x-kde-passwordManagerHint = secret`, rispettato da KDE; altri gestori di appunti possono ignorarlo.
+    - **Wayland senza la feature `wayland-data-control`:** `arboard` usa sempre il protocollo X11. In una sessione Wayland funziona attraverso XWayland, e il compositore passa il contenuto alle app Wayland. Se il suggerimento attraversi questo passaggio fino a un gestore di appunti Wayland non è verificato. Senza XWayland la copia non è disponibile, e l'interfaccia lo dice.
+    - **Dopo l'uscita dall'app:** il contenuto lo serve il processo dell'app. Con il suggerimento attivo, quando l'app rilascia gli appunti `arboard` non lo passa al gestore degli appunti, e il contenuto sparisce. Resta solo se un gestore lo ha già salvato ignorando il suggerimento.
 - **Appunti universali di Apple.** Con Handoff attivo, macOS copia gli appunti anche sugli altri dispositivi Apple dello stesso account iCloud vicini. Il modo di evitarlo è preparare gli appunti con l'opzione `NSPasteboardContentsCurrentHostOnly` ("solo questo dispositivo"), che `arboard` non offre. Ottenerla dal Rust richiederebbe chiamate Objective-C `unsafe` nel guscio, che oggi non le ammette. Quindi:
   - nella fase 1 **non si risolve**, e va tra i limiti (§10);
   - su macOS, la prima volta che si copia, l'app spiega che con Handoff attivo il valore può arrivare sugli altri dispositivi Apple, e come disattivarlo: Impostazioni di Sistema → Generali → AirDrop e Handoff;
@@ -475,14 +477,14 @@ Il formato `.bpvault` v1 e le funzioni esistenti non cambiano.
 
 ## 9. Dipendenze approvate
 
-Nessuna per bp-core. Per il guscio e l'interfaccia, tutte approvate:
+Nessuna per bp-core. Per il guscio e l'interfaccia, approvate tutte tranne `arboard`, in attesa:
 
 | Dipendenza | Dove | A che cosa serve | Note |
 | --- | --- | --- | --- |
 | `serde` (con `derive`) e `serde_json` | src-tauri | tipi dei comandi e file di configurazione | già nell'albero tramite `tauri`; diventerebbero dirette |
 | `zeroize` | src-tauri | voci decifrate e copia degli appunti | già usata da bp-core |
 | `tauri-plugin-dialog` | src-tauri | finestre di sistema per scegliere la cartella | plugin ufficiale di Tauri; si usa solo dal Rust, senza permessi per il JavaScript |
-| `arboard` 3.7 | src-tauri | scrivere e svuotare gli appunti dal Rust | MIT OR Apache-2.0; la usa anche il plugin ufficiale degli appunti. Senza feature predefinite e senza Wayland. Crate nuove: `clipboard-win` su Windows e `x11rb` su Linux; su macOS nessuna, perché `objc2` è già nell'albero. Supporto dei contrassegni nel §4 |
+| `arboard` 3.7 | src-tauri | scrivere e svuotare gli appunti dal Rust | **in attesa di approvazione**, dopo il resoconto del supporto per piattaforma (§4) e prima del passo B. MIT OR Apache-2.0; la usa anche il plugin ufficiale degli appunti. Senza feature predefinite e senza Wayland. Crate nuove: `clipboard-win` su Windows e `x11rb` su Linux; su macOS nessuna, perché `objc2` è già nell'albero. Supporto dei contrassegni nel §4 |
 | `@tauri-apps/api` | ui | `invoke` e ricezione degli eventi | pacchetto ufficiale; senza, servirebbe un'API interna non documentata |
 
 ## 10. Limiti di questa fase
@@ -513,7 +515,7 @@ Revisione 1 (16 dicembre 2026), con le modifiche richieste:
 7. **Blocco con lo schermo del sistema:** rimandato, con il risveglio dalla sospensione come ripiego.
 8. **Avviso di versione precedente:** da fare ora, come avviso e non come blocco (§3.5).
 9. **Campi personalizzati:** rimandati a una versione successiva dei record.
-10. **Dipendenze:** `serde`, `serde_json`, `zeroize`, `tauri-plugin-dialog` (solo dal Rust, nessun permesso al JavaScript) e `@tauri-apps/api`. `arboard` è approvata dopo la verifica del §4, senza feature predefinite e senza Wayland.
+10. **Dipendenze:** `serde`, `serde_json`, `zeroize`, `tauri-plugin-dialog` (solo dal Rust, nessun permesso al JavaScript) e `@tauri-apps/api`. `arboard` è **in attesa**: si approva dopo il resoconto del supporto per piattaforma (§4), comunque prima del passo B. Proposta: senza feature predefinite e senza Wayland.
 
 Aggiunte richieste con l'approvazione: protezione della finestra e strumenti per sviluppatori (§2.8), appunti universali di Apple (§4 e §10), soglia della sospensione (§3.1), accessibilità minima (§6.5).
 
@@ -524,5 +526,5 @@ Aggiunte richieste con l'approvazione: protezione della finestra e strumenti per
 | Revisione | Data | Cambiamenti |
 | --- | --- | --- |
 | 0 | 16/12/2026 | Proposta: modello dei dati, confine, blocco, appunti, regole sul JavaScript, schermate minime. |
-| 1 | 16/12/2026 | Approvata con modifiche: elenco di password comuni in bp-core, avviso di versione precedente subito, dipendenze approvate, `arboard` verificata; aggiunti protezione della finestra, strumenti per sviluppatori disattivati, appunti universali di Apple, soglia della sospensione, accessibilità. |
+| 1 | 16/12/2026 | Approvata con modifiche: elenco di password comuni in bp-core, avviso di versione precedente subito, dipendenze approvate tranne `arboard`, verificata e in attesa; aggiunti protezione della finestra, strumenti per sviluppatori disattivati, appunti universali di Apple, soglia della sospensione, accessibilità. |
 | 2 | 16/12/2026 | Passo A: codici e dettagli del formato dei record (§1.6); filtri dell'elenco delle password comuni (§5.2). Nessun cambiamento alle decisioni. |
