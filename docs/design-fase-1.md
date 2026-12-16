@@ -1,6 +1,6 @@
 # Design: fase 1, la cassaforte nell'app
 
-Stato: **APPROVATO** con modifiche (revisione 1, 16 dicembre 2026). `arboard` è approvata per Windows e Linux; su macOS gli appunti si scrivono con `objc2-app-kit` (§4), e `objc2-foundation` è **da confermare** (§9). Le decisioni sono nel §11, la storia delle revisioni nell'appendice A.
+Stato: **APPROVATO** con modifiche (revisione 1, 16 dicembre 2026). `arboard` è approvata per Windows e Linux; su macOS gli appunti si scrivono con `objc2-app-kit` e `objc2-foundation`, approvate anche loro (§4, §9). Le decisioni sono nel §11, la storia delle revisioni nell'appendice A.
 
 Si appoggia al formato `.bpvault` v1 e all'API di bp-core ([design-bpvault-v1.md](design-bpvault-v1.md)), che non cambiano. Il formato v1 lascia "opachi" i record dentro il file `vault`: questo documento ne definisce il contenuto (§1.4). A bp-core servono tre piccole aggiunte (§7). Le decisioni prese sono raccolte nel §11.
 
@@ -297,7 +297,7 @@ Non contiene nulla del contenuto. Chi ha accesso al disco vede però dove sta la
       2. `setString_forType` scrive il valore come `public.utf8-plain-text`;
       3. `setString_forType` scrive una stringa vuota come `org.nspasteboard.ConcealedType`, la convenzione rispettata dai gestori di appunti di terze parti.
     - **Nomi dei tipi:** si costruiscono con `NSString::from_str`. Le costanti di AppKit come `NSPasteboardTypeString` sono `extern static`, e leggerle richiederebbe `unsafe`.
-    - **Prova** (16/12/2026): un programma con `#![forbid(unsafe_code)]` compila con `objc2-app-kit` 0.3.2 e `objc2-foundation` 0.3.2. Su un pasteboard con nome unico, per non toccare gli appunti dell'utente, le due scritture riescono e i tre tipi sono presenti. Il `changeCount` cresce solo con la preparazione e con lo svuotamento, e `clearContents` toglie il valore.
+    - **Prova** (16/12/2026): un programma con `#![forbid(unsafe_code)]` compila con `objc2-app-kit` 0.3.2 e `objc2-foundation` 0.3.2, senza feature predefinite e con le sole `NSPasteboard` e `NSString`. Su un pasteboard con nome unico, per non toccare gli appunti dell'utente, le due scritture riescono e i tre tipi sono presenti. Il `changeCount` cresce solo con la preparazione e con lo svuotamento, e `clearContents` toglie il valore.
     - **Da provare nel passo B su dispositivi veri:** che un valore copiato non arrivi su un iPhone vicino con Handoff attivo.
   - **Windows, con `arboard` 3.7:** tutte e tre le esclusioni, cioè i formati `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0` e `CanUploadToCloudClipboard = 0`, cioè niente monitoraggio, niente cronologia (Win+V) e niente appunti nel cloud;
   - **Linux, con `arboard` 3.7:** il suggerimento `x-kde-passwordManagerHint = secret` su ogni copia, rispettato da KDE; altri gestori di appunti possono ignorarlo.
@@ -448,7 +448,7 @@ Il formato `.bpvault` v1 e le funzioni esistenti non cambiano.
 
 ## 9. Dipendenze approvate
 
-Nessuna per bp-core. Per il guscio e l'interfaccia, tutte approvate salvo `objc2-foundation`, da confermare:
+Nessuna per bp-core. Per il guscio e l'interfaccia, tutte approvate:
 
 | Dipendenza | Dove | A che cosa serve | Note |
 | --- | --- | --- | --- |
@@ -456,9 +456,11 @@ Nessuna per bp-core. Per il guscio e l'interfaccia, tutte approvate salvo `objc2
 | `zeroize` | src-tauri | voci decifrate e copia degli appunti | già usata da bp-core |
 | `tauri-plugin-dialog` | src-tauri | finestre di sistema per scegliere la cartella | plugin ufficiale di Tauri; si usa solo dal Rust, senza permessi per il JavaScript |
 | `arboard` 3.7 | src-tauri, solo Windows e Linux | scrivere e svuotare gli appunti dal Rust | **approvata** (16/12/2026), con tutte le esclusioni del §4. MIT OR Apache-2.0; la usa anche il plugin ufficiale degli appunti. Senza feature predefinite e senza Wayland, come dipendenza `cfg(not(target_os = "macos"))`. Approvate anche le crate collegate: su Windows `clipboard-win` ed `error-code`; su Linux `x11rb`, `x11rb-protocol`, `gethostname`, `rustix` e `linux-raw-sys`. L'elenco si conferma con `cargo tree` quando si aggiunge, nel passo B |
-| `objc2-app-kit` 0.3 | src-tauri, solo macOS | appunti con "solo questo dispositivo" e "riservato" (§4) | **approvata** se usabile senza `unsafe`, e la prova del §4 lo conferma. Già nel `Cargo.lock` tramite Tauri: diventa diretta, con la sola feature `NSPasteboard` |
-| `objc2-foundation` 0.3 | src-tauri, solo macOS | `NSString` per i valori e i nomi dei tipi | **da confermare**. Serve insieme a `objc2-app-kit`; già nel `Cargo.lock`, diventa diretta con la feature `NSString` |
+| `objc2-app-kit` 0.3.2 | src-tauri, solo macOS | appunti con "solo questo dispositivo" e "riservato" (§4) | **approvata** (16/12/2026) come dipendenza diretta `cfg(target_os = "macos")`, senza feature predefinite e con la sola feature `NSPasteboard`, l'unica che serve agli appunti. Si usa senza `unsafe`, come conferma la prova del §4. Zlib OR Apache-2.0 OR MIT; già nel `Cargo.lock` tramite Tauri, nessuna crate nuova |
+| `objc2-foundation` 0.3.2 | src-tauri, solo macOS | `NSString` per i valori e i nomi dei tipi | **approvata** (16/12/2026) come dipendenza diretta `cfg(target_os = "macos")`, senza feature predefinite e con la sola feature `NSString`. MIT, dello stesso progetto di `objc2-app-kit`; già nel `Cargo.lock` tramite Tauri, nessuna crate nuova |
 | `@tauri-apps/api` | ui | `invoke` e ricezione degli eventi | pacchetto ufficiale; senza, servirebbe un'API interna non documentata |
+
+Le feature indicate sono quelle che il guscio chiede. Nell'app compilata possono essercene di più, perché Cargo unisce le feature chieste da tutte le crate, e Tauri ne chiede altre per le stesse dipendenze; il guscio non ne aggiunge.
 
 ## 10. Limiti di questa fase
 
@@ -488,7 +490,7 @@ Revisione 1 (16 dicembre 2026), con le modifiche richieste:
 7. **Blocco con lo schermo del sistema:** rimandato, con il risveglio dalla sospensione come ripiego.
 8. **Avviso di versione precedente:** da fare ora, come avviso e non come blocco (§3.5).
 9. **Campi personalizzati:** rimandati a una versione successiva dei record.
-10. **Dipendenze:** `serde`, `serde_json`, `zeroize`, `tauri-plugin-dialog` (solo dal Rust, nessun permesso al JavaScript) e `@tauri-apps/api`. `arboard` 3.7 approvata per Windows e Linux, senza feature predefinite e senza Wayland, con tutte le esclusioni e le crate collegate. Su macOS gli appunti si scrivono con `objc2-app-kit`, senza `unsafe`, con "solo questo dispositivo" e "riservato"; `objc2-foundation` è da confermare.
+10. **Dipendenze:** `serde`, `serde_json`, `zeroize`, `tauri-plugin-dialog` (solo dal Rust, nessun permesso al JavaScript) e `@tauri-apps/api`. `arboard` 3.7 approvata per Windows e Linux, senza feature predefinite e senza Wayland, con tutte le esclusioni e le crate collegate. Su macOS gli appunti si scrivono con `objc2-app-kit` 0.3.2 (feature `NSPasteboard`) e `objc2-foundation` 0.3.2 (feature `NSString`), dipendenze dirette solo su macOS, senza `unsafe`, con "solo questo dispositivo" e "riservato".
 
 Aggiunte richieste con l'approvazione: protezione della finestra e strumenti per sviluppatori (§2.8), appunti universali di Apple (§4 e §10), soglia della sospensione (§3.1), accessibilità minima (§6.5).
 
