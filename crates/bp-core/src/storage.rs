@@ -20,12 +20,16 @@ pub(crate) const BACKUP_TMP: &str = "vault.bak1.tmp";
 
 /// Crea la cartella della cassaforte (0700) e `allegati/`. Non sovrascrive mai.
 pub(crate) fn create_vault_dir(dir: &Path) -> Result<(), VaultError> {
-    let mut builder = fs::DirBuilder::new();
+    // Su Unix con i permessi 0700; su Windows il costruttore non cambia, quindi senza `mut`.
     #[cfg(unix)]
-    {
+    let builder = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut builder = fs::DirBuilder::new();
         builder.mode(0o700);
-    }
+        builder
+    };
+    #[cfg(not(unix))]
+    let builder = fs::DirBuilder::new();
     builder.create(dir).map_err(|e| match e.kind() {
         io::ErrorKind::AlreadyExists => VaultError::AlreadyExists,
         kind => VaultError::Io(kind),
