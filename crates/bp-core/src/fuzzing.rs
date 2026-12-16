@@ -2,8 +2,10 @@
 //! che l'app non attiva mai (design §10.1).
 
 use crate::attachments::{self, AttachmentHeader};
+use crate::entries::Entries;
 use crate::format::Header;
 use crate::payload::Payload;
+use crate::secret::SecretBytes;
 
 /// Se `data` è un'intestazione valida, restituisce la sua riserializzazione:
 /// il fuzzer verifica che coincida con i primi 572 byte di `data`.
@@ -36,6 +38,14 @@ pub fn bpatt_body(data: &[u8]) -> Option<Vec<u8>> {
     let len = attachments::parse_body(data).ok()?;
     let content = data.get(8..8 + len)?;
     attachments::encode_body(content).ok().map(|b| b.to_vec())
+}
+
+/// Se `data` sono record di voci validi (design fase 1, §1.4), restituisce la loro
+/// riscrittura: il fuzzer verifica che coincida con `data`.
+#[must_use]
+pub fn records(data: &[u8]) -> Option<Vec<u8>> {
+    let entries = Entries::from_records(&SecretBytes::new(data.to_vec())).ok()?;
+    entries.to_records().ok().map(|r| r.expose().to_vec())
 }
 
 /// Lunghezza dell'intestazione del file `vault`, per il fuzzer.
