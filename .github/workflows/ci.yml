@@ -82,7 +82,10 @@ jobs:
       matrix:
         include:
           - name: macOS
-            os: macos-15
+            # Macchine Intel: alle macchine arm64 di GitHub il job non veniva assegnato
+            # (capacità limitata). Il codice degli appunti non dipende dal processore.
+            # GitHub ritirerà le macchine Intel dopo macOS 15: allora si torna a un'etichetta arm64.
+            os: macos-15-intel
           - name: Windows
             os: windows-2025
     runs-on: ${{ matrix.os }}
