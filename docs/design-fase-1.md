@@ -1,8 +1,8 @@
 # Design: fase 1, la cassaforte nell'app
 
-Stato: **PROPOSTA**, da approvare. Nessun codice scritto.
+Stato: **APPROVATO** con modifiche (revisione 1, 16 dicembre 2026). Le decisioni sono nel §11, la storia delle revisioni nell'appendice A.
 
-Si appoggia al formato `.bpvault` v1 e all'API di bp-core ([design-bpvault-v1.md](design-bpvault-v1.md)), che non cambiano. Il formato v1 lascia "opachi" i record dentro il file `vault`: questo documento ne definisce il contenuto (§1.4). A bp-core servono tre piccole aggiunte (§7). Le decisioni da prendere sono raccolte nel §11.
+Si appoggia al formato `.bpvault` v1 e all'API di bp-core ([design-bpvault-v1.md](design-bpvault-v1.md)), che non cambiano. Il formato v1 lascia "opachi" i record dentro il file `vault`: questo documento ne definisce il contenuto (§1.4). A bp-core servono tre piccole aggiunte (§7). Le decisioni prese sono raccolte nel §11.
 
 ---
 
@@ -15,7 +15,8 @@ Si appoggia al formato `.bpvault` v1 e all'API di bp-core ([design-bpvault-v1.md
 - il blocco automatico;
 - gli appunti svuotati dopo la copia;
 - le regole per la password e gli altri segreti nel JavaScript;
-- le quattro schermate minime: crea cassaforte, sblocca, elenco con il dettaglio di una voce, aggiungi voce.
+- la protezione della finestra dalle catture dello schermo e gli strumenti per sviluppatori disattivati (§2.8);
+- le quattro schermate minime: crea cassaforte, sblocca, elenco con il dettaglio di una voce, aggiungi voce, con un'accessibilità minima (§6.5).
 
 **Fuori**, ciascuno con una sua proposta più avanti:
 
@@ -164,7 +165,8 @@ Sessione = { cassaforte: UnlockedVault, voci: Entries, nome: String,
 | `app_status` | — | stato (nessuna cassaforte nota / bloccata / aperta), nome della cassaforte nota | all'avvio |
 | `vault_create` | password, conferma | nome, esito del salvataggio | la cartella si sceglie con la finestra di sistema aperta dal Rust (§2.5); controlla le regole sulla password (§5.2) |
 | `vault_open_other` | — | nome | finestra di sistema per scegliere una cassaforte esistente; non la apre, la ricorda |
-| `vault_unlock` | password | elenco delle voci (classe E), avvisi | errore uguale per password sbagliata e file manomesso (design v1) |
+| `vault_unlock` | password | elenco delle voci (classe E), avvisi | errore uguale per password sbagliata e file manomesso (design v1); tra gli avvisi quello di versione precedente (§3.5) |
+| `vault_accept_older` | — | — | l'utente conferma di aver rimesso lui una copia più vecchia: l'app accetta la generazione attuale (§3.5) |
 | `vault_lock` | — | — | blocco manuale (§3) |
 | `entry_list` | — | elenco delle voci (classe E) | dopo ogni modifica |
 | `entry_get` | id | campi D; per i campi S solo "compilato sì/no" | |
@@ -217,13 +219,30 @@ Il Rust traduce `VaultError`, gli errori di validazione delle voci e `Locked` in
 - **`ReopenRequired`:** l'interfaccia blocca la cassaforte e chiede di riaprirla. Dopo un cambio di password, quando arriverà, si proveranno entrambe le password (design v1, §9).
 - **`ModifiedOnDisk`:** un altro programma ha cambiato la cassaforte. Il salvataggio si ferma, e l'interfaccia invita a chiudere e riaprire, senza sovrascrivere.
 
+### 2.8 Finestra e webview
+
+- **Protezione dalle catture dello schermo.** La finestra principale ha `contentProtected: true` in `tauri.conf.json`:
+  - su Windows Tauri usa `SetWindowDisplayAffinity`, e la finestra non compare in screenshot, registrazioni e condivisioni dello schermo (nera sulle versioni precedenti a Windows 10 2004);
+  - su macOS usa `NSWindow.sharingType = none`. Le versioni recenti di macOS non la rispettano con tutte le API di cattura, quindi la protezione non è garantita e va verificata sulla versione in uso (§10);
+  - su Linux non ha effetto.
+
+  Il prezzo: anche l'utente non può fotografare o condividere la finestra, per esempio per farsi aiutare a distanza. È accettato, perché la finestra mostra segreti.
+- **Strumenti per sviluppatori disattivati nelle build di rilascio.** In Tauri 2 il webview li offre nelle build di debug e, in quelle di rilascio, solo se è attiva la feature `devtools` della crate `tauri`. Un controllo nella CI fallisce se:
+  - nelle feature risolte di `tauri` per `src-tauri` compare `devtools` (`cargo tree -e features`);
+  - in `tauri.conf.json` una finestra ha `devtools: true`;
+  - nel codice del guscio compare una chiamata a `open_devtools`.
+
 ## 3. Blocco automatico
 
 ### 3.1 Quando si blocca
 
 - **Manuale:** pulsante sempre visibile e scorciatoia Cmd/Ctrl+L.
 - **Inattività:** 5 minuti di default; scelte possibili 1, 5, 15 o 30 minuti, senza "mai". Finché non esiste la schermata delle impostazioni, vale il default.
-- **Risveglio del sistema:** il Rust confronta due orologi, quello monotono (`Instant`) e quello di sistema (`SystemTime`). Se l'orologio di sistema è andato avanti molto più di quello monotono, il computer è stato sospeso, e la cassaforte si blocca subito. Serve anche perché su macOS `Instant` si ferma durante la sospensione: senza questo controllo un'ora di sospensione non conterebbe come inattività.
+- **Risveglio del sistema:** il Rust confronta due orologi, quello monotono (`Instant`) e quello di sistema (`SystemTime`), a ogni controllo, cioè ogni 5 secondi (§3.2):
+  - **soglia:** se tra due controlli l'orologio di sistema è avanzato di **almeno 30 secondi più** di quello monotono, il computer è stato sospeso, e la cassaforte si blocca subito con il motivo "risveglio";
+  - **perché 30 secondi:** ritardi dello scheduler e carico del sistema fanno avanzare entrambi gli orologi, quindi non creano differenze. Le correzioni dell'ora via NTP sono di norma sotto il secondo. Uno spostamento manuale dell'orologio in avanti di oltre 30 secondi blocca la cassaforte, ed è un falso positivo innocuo;
+  - un salto **all'indietro** dell'orologio di sistema non blocca: si riparte dai valori attuali;
+  - **perché serve:** se `Instant` conti o no il tempo di sospensione dipende dalla piattaforma (documentazione di `std::time::Instant`); su macOS e Linux non lo conta. Senza questo controllo, lì un'ora di sospensione non conterebbe come inattività. Dove `Instant` conta anche la sospensione, il controllo non scatta, ma basta il timer di inattività per sospensioni più lunghe del tempo di blocco.
 - **Chiusura della finestra o uscita dall'app.**
 - **Blocco dello schermo del sistema:** non c'è un'API comune in Tauri, quindi richiederebbe codice per piattaforma o un plugin. Fuori da questa fase, salvo decisione diversa (§11, decisione 7).
 
@@ -250,21 +269,33 @@ Le richieste automatiche dell'interfaccia non contano: se l'interfaccia si blocc
 
 - il percorso dell'ultima cassaforte;
 - il tempo di blocco;
-- se approvato (§11, decisione 8), l'ultima generazione vista per ogni `vault_id`, per l'avviso di ritorno a una versione precedente del design v1, §12.
+- l'ultima generazione vista per ogni `vault_id`, per l'avviso del §3.5.
 
-Non contiene nulla del contenuto. Chi ha accesso al disco vede però dove sta la cassaforte, ed è da dire tra i limiti (§10).
+Non contiene nulla del contenuto. Chi ha accesso al disco vede però dove sta la cassaforte e quante volte è stata salvata, ed è da dire tra i limiti (§10). Si scrive in modo atomico (file temporaneo e `rename`); se non si riesce a scriverlo, la cassaforte funziona lo stesso e l'interfaccia lo segnala.
+
+### 3.5 Avviso di versione precedente
+
+È la difesa della fase 1 contro il ritorno a una versione precedente (design v1, §12). È un **avviso, non un blocco**: la cassaforte si apre comunque.
+
+- **All'apertura:** il guscio confronta la generazione del file con quella ricordata per lo stesso `vault_id`. Se è più bassa, `vault_unlock` restituisce l'avviso `OlderVersion`, con le due generazioni.
+- **Nell'interfaccia:** un riquadro che resta in cima all'elenco: "Questa cassaforte è più vecchia dell'ultima versione aperta su questo dispositivo. Se non hai rimesso tu una copia, qualcuno potrebbe averla sostituita." Due azioni: "Ho rimesso io una copia" (`vault_accept_older`) e "Chiudi la cassaforte".
+- **Generazione ricordata:** si aggiorna al valore più alto visto, dopo ogni apertura senza avviso, dopo ogni salvataggio riuscito e dopo `vault_accept_older`. Finché l'avviso è attivo, la generazione ricordata non scende.
+- **Il primo salvataggio** dopo l'avviso porta la generazione del file a quella attuale più 1, che può restare sotto quella ricordata: l'avviso si ripete alla prossima apertura finché l'utente non lo accetta. È voluto.
+- **Limiti:** su un altro dispositivo, o dopo aver cancellato la configurazione dell'app, non c'è nulla da confrontare (§10).
 
 ## 4. Appunti svuotati dopo la copia
 
 - **Chi copia:** `field_copy` legge il valore nel Rust e lo mette negli appunti, quindi il JavaScript non lo vede mai. Vale per tutti i campi, anche D, così il comportamento è uniforme.
 - **Quando si svuotano:** dopo 30 secondi, al blocco e all'uscita dall'app.
 - **Solo se il contenuto è ancora il nostro:** prima di svuotare, il Rust confronta il contenuto attuale con la copia che tiene in un `Zeroizing<String>`. Se l'utente nel frattempo ha copiato altro, non lo cancella.
-- **Contenuto riservato:** dove il sistema lo permette, si marca il contenuto come riservato, così gestori di appunti e cronologia lo saltano:
-  - su macOS il tipo `org.nspasteboard.ConcealedType`;
-  - su Windows i formati che lo escludono dalla cronologia e dalla sincronizzazione nel cloud;
-  - su Linux KDE il suggerimento `x-kde-passwordManagerHint`.
-
-  Quali di questi offra la libreria scelta va verificato prima di approvarla (§9).
+- **Contenuto riservato:** si marca il contenuto come riservato, così gestori di appunti e cronologia lo saltano. Con `arboard` 3.7.0, verificato sul codice sorgente:
+  - **macOS:** il tipo `org.nspasteboard.ConcealedType` (`exclude_from_history`), una convenzione rispettata dai gestori di appunti di terze parti;
+  - **Windows:** i formati `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0` e `CanUploadToCloudClipboard = 0`, cioè niente monitoraggio, niente cronologia (Win+V) e niente appunti nel cloud;
+  - **Linux:** il solo suggerimento `x-kde-passwordManagerHint = secret`, rispettato da KDE e ignorato da GNOME. Senza la feature Wayland, sotto Wayland passa da XWayland. Il contenuto vive nel processo dell'app e sparisce quando l'app si chiude.
+- **Appunti universali di Apple.** Con Handoff attivo, macOS copia gli appunti anche sugli altri dispositivi Apple dello stesso account iCloud vicini. Il modo di evitarlo è preparare gli appunti con l'opzione `NSPasteboardContentsCurrentHostOnly` ("solo questo dispositivo"), che `arboard` non offre. Ottenerla dal Rust richiederebbe chiamate Objective-C `unsafe` nel guscio, che oggi non le ammette. Quindi:
+  - nella fase 1 **non si risolve**, e va tra i limiti (§10);
+  - su macOS, la prima volta che si copia, l'app spiega che con Handoff attivo il valore può arrivare sugli altri dispositivi Apple, e come disattivarlo: Impostazioni di Sistema → Generali → AirDrop e Handoff;
+  - lo svuotamento dopo 30 secondi riguarda questo Mac: sugli altri dispositivi il valore può restare per un tempo breve che Apple non documenta con precisione.
 - **Nell'interfaccia:** un messaggio "Copiato, si cancella tra 30 secondi" con un conto alla rovescia.
 
 **Limiti** (§10): durante quei 30 secondi qualsiasi programma può leggere gli appunti. Se il sistema sincronizza gli appunti tra dispositivi, o li salva in una cronologia che ignora il contrassegno, il valore può finire altrove prima della cancellazione.
@@ -295,7 +326,11 @@ Controllate da bp-core (nuova funzione, §7) su `vault_create`, e in futuro sul 
 - almeno **12 caratteri** dopo la normalizzazione NFC; al massimo 1 000;
 - nessun obbligo di maiuscole, numeri o simboli: secondo le linee guida attuali (NIST SP 800-63B) conta la lunghezza, e il consiglio nell'interfaccia è una frase di quattro o cinque parole.
 
-Un controllo contro le password più comuni richiederebbe un dizionario, cioè una nuova dipendenza. È per la fase 2 (salute delle password), salvo decisione diversa (§11, decisione 6).
+- **non tra le password più comuni:** bp-core contiene un elenco di **1 000 password comuni di almeno 12 caratteri**, come dati, senza dipendenze:
+  - **fonte:** `Pwdb_top-1000000.txt` di SecLists ([danielmiessler/SecLists](https://github.com/danielmiessler/SecLists), commit `138fe7d`), che riprende i dati di [ignis-sec/Pwdb-Public](https://github.com/ignis-sec/Pwdb-Public): password ordinate per frequenza in raccolte di credenziali trapelate. Entrambi i progetti hanno licenza MIT, compatibile con la GPL-3.0; le due licenze e i passi dell'estrazione stanno accanto ai dati, in `crates/bp-core/data/`;
+  - **estrazione:** si scorre il file in ordine di frequenza; ogni riga si normalizza in NFC e si porta in minuscolo; si tengono le righe di almeno 12 caratteri fatte solo di caratteri ASCII stampabili, senza ripetizioni, fino a 1 000. Si arriva così alla posizione 75 259 del file;
+  - **confronto:** la password, normalizzata in NFC e portata in minuscolo, non deve comparire nell'elenco. Ricerca binaria su un elenco ordinato;
+  - l'elenco è pubblico e non contiene nulla dell'utente; non sostituisce il controllo delle password trapelate della fase 2.
 
 ### 5.3 Valori in arrivo dal Rust
 
@@ -359,10 +394,38 @@ avvio ─► nessuna cassaforte nota ─► Crea cassaforte ──────�
 - **Salva:** chiama `entry_add`. Gli errori di validazione arrivano dal Rust con il nome del campo e compaiono sotto il campo giusto; i campi S si svuotano anche in caso di errore (§5.1).
 - **Dopo il salvataggio:** la nuova voce si apre nel dettaglio.
 
+### 6.5 Accessibilità minima
+
+- **Etichette:**
+  - ogni campo ha un'etichetta visibile collegata (`<label for>`);
+  - l'obbligatorietà si scrive nel testo ("obbligatorio"), non solo con un colore o un asterisco;
+  - i pulsanti con un'icona hanno un nome accessibile che dice il campo, per esempio "Copia la password", "Mostra l'IBAN".
+- **Errori:**
+  - il testo dell'errore sta sotto il campo, collegato con `aria-describedby`;
+  - il riepilogo è annunciato con `role="alert"`;
+  - il fuoco va sul primo campo con un errore.
+- **Tastiera:**
+  - tutto si fa con la tastiera: Tab e Maiusc+Tab in un ordine logico, Invio per inviare, Esc per chiudere il dettaglio e le conferme;
+  - fuoco sempre visibile, nessuna trappola per il fuoco;
+  - scorciatoie: Cmd/Ctrl+L per bloccare.
+- **Contrasto e colore:**
+  - livello WCAG 2.1 AA: almeno 4,5:1 per il testo, 3:1 per testo grande, componenti e indicatore del fuoco;
+  - nessuna informazione affidata solo al colore: tipi di voce e avvisi hanno anche icona e testo.
+- **Lettori di schermo:**
+  - `lang="it"` nella pagina;
+  - un campo segreto nascosto si annuncia come "nascosto", non come una serie di punti;
+  - "Copiato", il conto alla rovescia degli appunti e il blocco si annunciano con `aria-live="polite"`.
+- **Altro:**
+  - la pagina resta usabile con lo zoom al 200 %;
+  - bersagli di almeno 24 × 24 pixel;
+  - animazioni ridotte con `prefers-reduced-motion`.
+- **Tempi:** il blocco automatico e il valore mostrato per 20 secondi sono limiti di tempo per sicurezza, ammessi dalle WCAG. Il primo si regola e il secondo si ripete con "Mostra".
+- **Verifica, nella PR del passo C:** un percorso completo fatto solo con la tastiera e una prova con VoiceOver su macOS. I rapporti di contrasto si scrivono accanto ai colori nel CSS.
+
 ## 7. Aggiunte a bp-core
 
 - **Modulo `entries`** (§1.4–1.5): tipi, controlli, lettura e scrittura del formato dei record. Ha test e un nuovo target di fuzzing `records`.
-- **`check_password_rules(&Password) -> Result<(), PasswordRuleError>`** (§5.2).
+- **`check_password_rules(&Password) -> Result<(), PasswordRuleError>`** (§5.2), con gli errori `TooShort`, `TooLong` e `Common`. L'elenco delle password comuni sta in `crates/bp-core/data/password-comuni.txt`, incluso con `include_str!`; un test verifica che sia ordinato, senza ripetizioni, ASCII, di 1 000 righe, tutte di almeno 12 caratteri.
 - **`UnlockedVault::vault_id()` e `UnlockedVault::generation()`**, in sola lettura, per l'avviso di ritorno a una versione precedente. Nessuno dei due è un segreto: `vault_id` è scritto in chiaro nell'intestazione.
 
 Il formato `.bpvault` v1 e le funzioni esistenti non cambiano.
@@ -373,16 +436,16 @@ Il formato `.bpvault` v1 e le funzioni esistenti non cambiano.
 - **Struttura:** i comandi sono funzioni sottili. La logica (sessione, blocco, appunti, traduzione degli errori) sta in moduli Rust testabili senza Tauri, con un orologio iniettabile per provare il blocco senza aspettare minuti veri.
 - **Regole come in bp-core:** nessun `unwrap()` o `expect()` (già imposto dai lint del guscio) e nessun segreto in log o messaggi.
 
-## 9. Dipendenze da approvare
+## 9. Dipendenze approvate
 
-Nessuna per bp-core. Per il guscio e l'interfaccia:
+Nessuna per bp-core. Per il guscio e l'interfaccia, tutte approvate:
 
 | Dipendenza | Dove | A che cosa serve | Note |
 | --- | --- | --- | --- |
 | `serde` (con `derive`) e `serde_json` | src-tauri | tipi dei comandi e file di configurazione | già nell'albero tramite `tauri`; diventerebbero dirette |
 | `zeroize` | src-tauri | voci decifrate e copia degli appunti | già usata da bp-core |
 | `tauri-plugin-dialog` | src-tauri | finestre di sistema per scegliere la cartella | plugin ufficiale di Tauri; si usa solo dal Rust, senza permessi per il JavaScript |
-| `arboard` | src-tauri | scrivere e svuotare gli appunti dal Rust | la usa anche il plugin ufficiale degli appunti; prima di approvarla va verificato quali contrassegni "riservato" supporti (§4) |
+| `arboard` 3.7 | src-tauri | scrivere e svuotare gli appunti dal Rust | MIT OR Apache-2.0; la usa anche il plugin ufficiale degli appunti. Senza feature predefinite e senza Wayland. Crate nuove: `clipboard-win` su Windows e `x11rb` su Linux; su macOS nessuna, perché `objc2` è già nell'albero. Supporto dei contrassegni nel §4 |
 | `@tauri-apps/api` | ui | `invoke` e ricezione degli eventi | pacchetto ufficiale; senza, servirebbe un'API interna non documentata |
 
 ## 10. Limiti di questa fase
@@ -391,20 +454,37 @@ Si aggiungono a quelli del design v1, §12:
 
 - **Valori nell'interfaccia:** i valori scritti nei moduli e quelli mostrati con Mostra esistono in JavaScript e nel passaggio a Tauri, dove non si possono azzerare. Le regole del §5 ne riducono numero e durata, ma non li eliminano.
 - **Righe dell'elenco e campi aperti:** restano nella memoria del webview finché il garbage collector non li libera, anche dopo il blocco.
-- **Appunti:** finestra di 30 secondi, e possibile sincronizzazione o cronologia del sistema (§4).
+- **Appunti:** finestra di 30 secondi, e possibile sincronizzazione o cronologia del sistema (§4). In particolare:
+  - **appunti universali di Apple:** con Handoff attivo, un valore copiato su un Mac può arrivare sugli altri dispositivi Apple dello stesso account, e restarci oltre i 30 secondi. Non si può evitare senza `NSPasteboardContentsCurrentHostOnly` (§4);
+  - **Linux:** il contrassegno "riservato" lo rispetta solo KDE.
+- **Catture dello schermo:** la protezione della finestra non ha effetto su Linux e non è garantita sulle versioni recenti di macOS (§2.8). Chi controlla il dispositivo può comunque fotografare lo schermo con un altro apparecchio.
 - **Blocco:** non scatta quando si blocca lo schermo del sistema senza sospensione, finché non c'è un'integrazione per piattaforma. Resta il timer di inattività.
-- **Configurazione in chiaro:** il file rivela dove sta la cassaforte.
+- **Configurazione in chiaro:** il file rivela dove sta la cassaforte e quante volte è stata salvata.
+- **Avviso di versione precedente:** funziona solo sul dispositivo che ricorda la generazione, e solo finché la configurazione dell'app non viene cancellata (§3.5). Chi può scrivere sul disco può anche modificare la configurazione.
 - **Garanzie del Rust sulla memoria:** nel guscio la serializzazione verso l'interfaccia (JSON) produce buffer che non vengono azzerati, per i soli dati che attraversano il confine.
 
-## 11. Decisioni da prendere
+## 11. Decisioni approvate
 
-1. **Formato dei record** binario e versionato, scritto in bp-core senza nuove dipendenze (§1.4). L'alternativa, `serde` con un formato come postcard, porta nuove dipendenze e copie non azzerate.
+Revisione 1 (16 dicembre 2026), con le modifiche richieste:
+
+1. **Formato dei record** binario e versionato, scritto in bp-core senza nuove dipendenze (§1.4).
 2. **Campi e classi** delle cinque voci come nel §1.2, con le note sempre segrete.
 3. **Comandi ed eventi** del §2.3–2.4, con la copia fatta nel Rust e i segreti mostrati un campo alla volta.
-4. **Blocco automatico:** 5 minuti di default, senza "mai"; blocco al risveglio dalla sospensione; deciso solo dal Rust.
+4. **Blocco automatico:** 5 minuti di default, senza "mai"; blocco al risveglio dalla sospensione, con la soglia del §3.1; deciso solo dal Rust.
 5. **Appunti:** svuotati dopo 30 secondi, solo se il contenuto è ancora il nostro, con il contrassegno "riservato" dove possibile.
-6. **Password principale:** almeno 12 caratteri, senza regole di composizione; il controllo contro le password comuni passa alla fase 2.
+6. **Password principale:** almeno 12 caratteri, senza regole di composizione, e **non tra le 1 000 password comuni** dell'elenco incluso in bp-core (§5.2). Il controllo delle password trapelate resta alla fase 2.
 7. **Blocco con lo schermo del sistema:** rimandato, con il risveglio dalla sospensione come ripiego.
-8. **Avviso di ritorno a una versione precedente** con la generazione ricordata nella configurazione dell'app (§3.4): da fare ora, o rimandare.
+8. **Avviso di versione precedente:** da fare ora, come avviso e non come blocco (§3.5).
 9. **Campi personalizzati:** rimandati a una versione successiva dei record.
-10. **Dipendenze** del §9, ciascuna da approvare.
+10. **Dipendenze:** `serde`, `serde_json`, `zeroize`, `tauri-plugin-dialog` (solo dal Rust, nessun permesso al JavaScript) e `@tauri-apps/api`. `arboard` è approvata dopo la verifica del §4, senza feature predefinite e senza Wayland.
+
+Aggiunte richieste con l'approvazione: protezione della finestra e strumenti per sviluppatori (§2.8), appunti universali di Apple (§4 e §10), soglia della sospensione (§3.1), accessibilità minima (§6.5).
+
+---
+
+## Appendice A. Storia delle revisioni
+
+| Revisione | Data | Cambiamenti |
+| --- | --- | --- |
+| 0 | 16/12/2026 | Proposta: modello dei dati, confine, blocco, appunti, regole sul JavaScript, schermate minime. |
+| 1 | 16/12/2026 | Approvata con modifiche: elenco di password comuni in bp-core, avviso di versione precedente subito, dipendenze approvate, `arboard` verificata; aggiunti protezione della finestra, strumenti per sviluppatori disattivati, appunti universali di Apple, soglia della sospensione, accessibilità. |
