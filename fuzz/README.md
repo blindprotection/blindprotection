@@ -14,7 +14,7 @@ cargo install --locked cargo-fuzz
 | `header` | intestazione del file `vault` (572 byte) | nessun panic; se valida, riserializzazione identica | 8 192 |
 | `payload` | contenuto decifrato del file `vault` | nessun panic; se valido, riserializzazione identica | 65 536 |
 | `bpatt` | intestazione `.bpatt` (76 byte) + testo in chiaro decifrato | nessun panic; se validi, riserializzazione identica di entrambi | 139 264 |
-| `records` | record delle voci (`docs/design-fase-1.md`, §1.4) | nessun panic; se validi, riscrittura identica | 65 536 |
+| `records` | record delle voci (`docs/design-fase-1.md`, §1.4 e §1.6) | nessun panic; se la struttura è valida, riscrittura identica, anche dopo una modifica senza campi di ogni voce, e voci da verificare esattamente quelle che `add` non accetterebbe così come sono | 65 536 |
 
 Lo script imposta anche `ASAN_OPTIONS=quarantine_size_mb=64`. cargo-fuzz compila con AddressSanitizer, che di default tiene in quarantena 256 MiB di memoria liberata: con `-rss_limit_mb=512`, `payload` si fermava per *out-of-memory* dopo meno di un milione di esecuzioni, senza nessuna perdita vera (senza quarantena la memoria resta sui 41 MB per milioni di esecuzioni). Con 64 MiB il limite torna a misurare la memoria che il codice usa davvero.
 

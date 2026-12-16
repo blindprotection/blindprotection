@@ -258,25 +258,27 @@ fn byte_in_piu_sono_corrotti() {
     assert_eq!(parse(&bytes).err(), Some(VaultError::Corrupted));
 }
 
-/// Ogni byte cambiato dà un errore oppure una forma ancora valida, che riscritta torna
-/// identica: nessuna variante tollerata, nessun panic.
+/// Ogni byte cambiato dà un errore di struttura oppure record leggibili, che riscritti
+/// tornano identici, anche con voci da verificare: nessun panic.
 #[test]
 fn record_modificati_sono_rifiutati_o_restano_canonici() {
     let bytes = records(&all_kinds());
-    let mut accepted = 0;
+    let (mut accepted, mut to_review) = (0, 0);
     for i in 0..bytes.len() {
         for mask in [0x01u8, 0x20, 0x80, 0xFF] {
             let mut changed = bytes.clone();
             changed[i] ^= mask;
             if let Ok(e) = parse(&changed) {
                 accepted += 1;
+                to_review += e.iter().filter(|x| x.needs_review()).count();
                 assert_eq!(records(&e), changed, "byte {i}, maschera {mask:#x}");
             }
         }
     }
-    // Cambiare una lettera di un testo o una data lascia record validi: il controllo vero
-    // sull'integrità lo fa la cifratura autenticata del file `vault`.
-    assert!(accepted > 0);
+    // Cambiare una lettera di un testo o una data lascia record leggibili, a volte con una
+    // voce da verificare: il controllo vero sull'integrità lo fa la cifratura autenticata del
+    // file `vault`.
+    assert!(accepted > to_review && to_review > 0);
 }
 
 #[test]
@@ -370,35 +372,71 @@ fn chiavi_dei_campi() {
     assert!(corrupted(e));
 }
 
-#[test]
-fn campi_obbligatori_presenti() {
-    let mut e = raw(1);
-    e.fields.retain(|(k, _)| *k != 1);
-    assert_eq!(parse(&raw_records(&[e])).err(), Some(VaultError::Corrupted));
-    let mut e = raw(1);
-    e.fields.retain(|(k, _)| *k != 12);
-    assert_eq!(parse(&raw_records(&[e])).err(), Some(VaultError::Corrupted));
-    // Un titolo fatto solo di spazi non è un titolo.
-    let e = with_field(raw(1), 1, b"   ");
-    assert_eq!(parse(&raw_records(&[e])).err(), Some(VaultError::Corrupted));
+/// Legge record con una sola voce, controlla che si riscrivano identici e restituisce i
+/// problemi di quella voce.
+fn problems_of(e: Raw) -> Vec<(FieldKey, FieldProblem)> {
+    let bytes = raw_records(&[e]);
+    let entries = parse(&bytes).unwrap();
+    assert_eq!(records(&entries), bytes, "riscrittura identica");
+    let entry = entries.iter().next().unwrap();
+    assert_eq!(entry.needs_review(), !entry.problems().is_empty());
+    entry.problems()
 }
 
 #[test]
-fn valori_non_validi_nei_record() {
-    let bad: &[(u8, u16, &[u8])] = &[
-        (1, 1, b""),                                   // valore vuoto
-        (1, 1, &[0xC3, 0x28]),                         // UTF-8 non valido
-        (1, 1, b"a\tb"),                               // carattere di controllo
-        (1, 1, b"due\nrighe"),                         // a capo fuori dalle note
-        (1, 2, b"a\r\nb"),                             // \r anche nelle note
-        (2, 20, b"Passaporto"),                        // scelta con maiuscola
-        (2, 24, b"2023-02-29"),                        // data inesistente
-        (4, 42, b"it60x0542811101000000123456"),       // IBAN non normalizzato
-        (4, 42, b"IT60 X054 2811 1010 0000 0123 456"), // IBAN con spazi
-        (4, 42, b"IT61X0542811101000000123456"),       // cifre di controllo sbagliate
-        (4, 43, b"bcititmm"),                          // BIC in minuscolo
+fn campi_obbligatori_mancanti_da_verificare() {
+    let mut e = raw(1);
+    e.fields.retain(|(k, _)| *k != 1);
+    assert_eq!(problems_of(e), [(F::Title, FieldProblem::Required)]);
+    let mut e = raw(1);
+    e.fields.retain(|(k, _)| *k != 12);
+    assert_eq!(problems_of(e), [(F::Password, FieldProblem::Required)]);
+    // Anche una voce senza campi ha una struttura valida.
+    let mut e = raw(1);
+    e.fields.clear();
+    assert_eq!(
+        problems_of(e),
+        [
+            (F::Title, FieldProblem::Required),
+            (F::Password, FieldProblem::Required)
+        ]
+    );
+    // Un titolo fatto solo di spazi non è un titolo.
+    assert_eq!(
+        problems_of(with_field(raw(1), 1, b"   ")),
+        [(F::Title, FieldProblem::Required)]
+    );
+}
+
+#[test]
+fn valori_vuoti_o_non_utf8_sono_errori_di_struttura() {
+    for value in [&b""[..], &[0xC3, 0x28], &[b'a', 0xFF]] {
+        let e = with_field(raw(1), 1, value);
+        assert_eq!(
+            parse(&raw_records(&[e])).err(),
+            Some(VaultError::Corrupted),
+            "{value:?}"
+        );
+    }
+}
+
+#[test]
+fn valori_fuori_regola_da_verificare() {
+    use FieldProblem as P;
+    let cases: &[(u8, u16, &[u8], FieldProblem)] = &[
+        (1, 1, b"a\tb", P::InvalidCharacter),
+        (1, 1, b"due\nrighe", P::InvalidCharacter), // a capo fuori dalle note
+        (1, 2, b"a\r\nb", P::InvalidCharacter),     // \r anche nelle note
+        (2, 20, b"Passaporto", P::InvalidChoice),   // scelta con maiuscola
+        (2, 20, b"carta_identita_elettronica", P::InvalidChoice), // scelta di un'altra versione
+        (2, 24, b"2023-02-29", P::InvalidDate),     // data inesistente
+        (2, 25, b"31/12/2030", P::InvalidDate),     // altro formato
+        (4, 42, b"it60x0542811101000000123456", P::InvalidIban), // non normalizzato
+        (4, 42, b"IT60 X054 2811 1010 0000 0123 456", P::InvalidIban), // con spazi
+        (4, 42, b"IT61X0542811101000000123456", P::InvalidIban), // cifre di controllo
+        (4, 43, b"bcititmm", P::InvalidBic),        // BIC in minuscolo
     ];
-    for &(kind, key, value) in bad {
+    for &(kind, code, value, problem) in cases {
         let mut e = raw(1);
         e.kind = kind;
         e.fields = vec![(1, b"Titolo".to_vec())];
@@ -407,34 +445,36 @@ fn valori_non_validi_nei_record() {
             4 => e.fields.push((42, IBAN.as_bytes().to_vec())),
             _ => e.fields.push((12, b"segreta".to_vec())),
         }
-        let e = with_field(e, key, value);
+        let key = FieldKey::from_code(code).unwrap();
         assert_eq!(
-            parse(&raw_records(&[e])).err(),
-            Some(VaultError::Corrupted),
-            "chiave {key}, valore {value:?}"
+            problems_of(with_field(e, code, value)),
+            [(key, problem)],
+            "{key:?}, {value:?}"
         );
     }
     // Le note ammettono l'a capo.
-    let e = with_field(raw(1), 2, b"due\nrighe");
-    assert!(parse(&raw_records(&[e])).is_ok());
+    assert!(problems_of(with_field(raw(1), 2, b"due\nrighe")).is_empty());
 }
 
 #[test]
 fn lunghezze_dei_valori_nei_record() {
-    // 200 caratteri da 4 byte: 800 byte, il massimo per il titolo.
-    let ok = "😀".repeat(200);
-    assert!(parse(&raw_records(&[with_field(raw(1), 1, ok.as_bytes())])).is_ok());
-    let over = "😀".repeat(201);
-    let e = with_field(raw(1), 1, over.as_bytes());
-    assert_eq!(parse(&raw_records(&[e])).err(), Some(VaultError::Corrupted));
-    // 201 caratteri ASCII: sotto il limite in byte, sopra quello in caratteri.
-    let e = with_field(raw(1), 1, "a".repeat(201).as_bytes());
-    assert_eq!(parse(&raw_records(&[e])).err(), Some(VaultError::Corrupted));
-    // Una lunghezza dichiarata enorme non fa allocare né leggere oltre la fine.
+    // 200 caratteri da 4 byte: il massimo per il titolo.
+    assert!(problems_of(with_field(raw(1), 1, "😀".repeat(200).as_bytes())).is_empty());
+    // Oltre il limite in caratteri, anche di molto: si legge, ed è da verificare.
+    for over in ["😀".repeat(201), "a".repeat(201), "a".repeat(100_000)] {
+        assert_eq!(
+            problems_of(with_field(raw(1), 1, over.as_bytes())),
+            [(F::Title, FieldProblem::TooLong)]
+        );
+    }
+    // Una lunghezza dichiarata oltre i byte presenti è un errore di struttura, e non fa
+    // allocare né leggere oltre la fine.
     let mut bytes = raw_records(&[raw(1)]);
     let at = 14 + 16 + 1 + 8 + 8 + 2 + 2;
-    bytes[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
-    assert_eq!(parse(&bytes).err(), Some(VaultError::Corrupted));
+    for len in [u32::MAX, 7] {
+        bytes[at..at + 4].copy_from_slice(&len.to_le_bytes());
+        assert_eq!(parse(&bytes).err(), Some(VaultError::Corrupted), "{len}");
+    }
 }
 
 #[test]
@@ -1097,17 +1137,24 @@ fn record_non_di_voci_sono_corrotti() {
     assert_eq!(parse(b"BPRECOR").err(), Some(VaultError::Corrupted));
 }
 
+fn seeds_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds/records")
+}
+
 #[test]
 fn i_semi_del_fuzzing_sono_record_validi() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds/records");
     let mut seeds = 0;
-    for entry in fs::read_dir(dir).unwrap() {
-        let bytes = fs::read(entry.unwrap().path()).unwrap();
+    for entry in fs::read_dir(seeds_dir()).unwrap() {
+        let path = entry.unwrap().path();
+        let bytes = fs::read(&path).unwrap();
         let entries = parse(&bytes).unwrap();
         assert_eq!(records(&entries), bytes);
+        // Il seme "da-verificare" ha solo voci da verificare, gli altri nessuna.
+        let to_review = path.file_name().is_some_and(|n| n == "da-verificare");
+        assert!(entries.iter().all(|e| e.needs_review() == to_review));
         seeds += 1;
     }
-    assert_eq!(seeds, 3);
+    assert_eq!(seeds, 4);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1245,19 +1292,132 @@ fn limiti_contati_dopo_la_nfc() {
 
 #[test]
 fn nfc_nei_record_letti() {
-    // Un campo elenco o dettaglio salvato non in NFC non è nella forma valida.
-    for key in [1u16, 10, 11] {
-        let e = with_field(raw(1), key, SCOMPOSTO.as_bytes());
+    // Un campo elenco o dettaglio non in NFC si legge così com'è, byte per byte, ed è da
+    // verificare: la lettura non normalizza.
+    for code in [1u16, 10, 11] {
+        let key = FieldKey::from_code(code).unwrap();
         assert_eq!(
-            parse(&raw_records(&[e])).err(),
-            Some(VaultError::Corrupted),
-            "chiave {key}"
+            problems_of(with_field(raw(1), code, SCOMPOSTO.as_bytes())),
+            [(key, FieldProblem::NotNormalized)]
         );
     }
-    // Un campo segreto non in NFC sì, e si riscrive identico.
-    for key in [2u16, 12] {
-        let bytes = raw_records(&[with_field(raw(1), key, SCOMPOSTO.as_bytes())]);
-        let e = parse(&bytes).unwrap();
-        assert_eq!(records(&e), bytes, "chiave {key}");
+    // Un campo segreto si salva come scritto: non in NFC è in regola.
+    for code in [2u16, 12] {
+        assert!(
+            problems_of(with_field(raw(1), code, SCOMPOSTO.as_bytes())).is_empty(),
+            "chiave {code}"
+        );
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// Voci da verificare: le regole del contenuto valgono in aggiunta e in modifica (§1.6).
+
+#[test]
+fn le_voci_scritte_da_bp_core_non_sono_da_verificare() {
+    let e = all_kinds();
+    assert!(
+        e.iter()
+            .all(|x| !x.needs_review() && x.problems().is_empty())
+    );
+    assert!(
+        parse(&records(&e))
+            .unwrap()
+            .iter()
+            .all(|x| !x.needs_review())
+    );
+}
+
+#[test]
+fn una_voce_da_verificare_si_corregge_un_campo_alla_volta() {
+    use FieldProblem as P;
+    const IBAN_CON_SPAZI: &str = "IT60 X054 2811 1010 0000 0123 456";
+    // Un conto scritto con regole diverse: titolo oltre il limite, intestatario non in NFC,
+    // IBAN con spazi.
+    let mut e = raw(1);
+    e.kind = 4;
+    e.fields = vec![
+        (1, "t".repeat(300).into_bytes()),
+        (41, SCOMPOSTO.as_bytes().to_vec()),
+        (42, IBAN_CON_SPAZI.as_bytes().to_vec()),
+    ];
+    let mut entries = parse(&raw_records(&[e])).unwrap();
+    let id = EntryId::from_bytes([1; 16]);
+    let all = [
+        (F::Title, P::TooLong),
+        (F::AccountHolder, P::NotNormalized),
+        (F::Iban, P::InvalidIban),
+    ];
+    assert_eq!(entries.get(id).unwrap().problems(), all);
+    // Cambiare un altro campo riesce, e i campi segnalati restano come sono.
+    entries
+        .update_at(id, values(&[(F::Bank, "Banca")]), 2)
+        .unwrap();
+    assert_eq!(entries.get(id).unwrap().problems(), all);
+    assert_eq!(
+        entries.get(id).unwrap().field(F::Iban),
+        Some(IBAN_CON_SPAZI)
+    );
+    // Le regole valgono per i campi indicati.
+    assert_eq!(
+        entries.update_at(id, values(&[(F::Title, &"t".repeat(201))]), 3),
+        Err(invalid(&[(F::Title, P::TooLong)]))
+    );
+    // Un campo alla volta, la voce torna in regola; i valori nuovi si normalizzano.
+    entries
+        .update_at(id, values(&[(F::Title, "Conto")]), 3)
+        .unwrap();
+    assert_eq!(entries.get(id).unwrap().problems(), all[1..]);
+    entries
+        .update_at(id, values(&[(F::Iban, IBAN_CON_SPAZI)]), 4)
+        .unwrap();
+    assert_eq!(entries.get(id).unwrap().problems(), all[1..2]);
+    entries
+        .update_at(id, values(&[(F::AccountHolder, SCOMPOSTO)]), 5)
+        .unwrap();
+    let entry = entries.get(id).unwrap();
+    assert!(!entry.needs_review());
+    assert_eq!(entry.field(F::AccountHolder), Some(COMPOSTO));
+    assert_eq!(entry.field(F::Iban), Some(IBAN));
+}
+
+#[test]
+fn un_obbligatorio_mancante_non_blocca_le_modifiche() {
+    let mut e = raw(1);
+    e.fields.retain(|(k, _)| *k != 12);
+    let mut entries = parse(&raw_records(&[e])).unwrap();
+    let id = EntryId::from_bytes([1; 16]);
+    entries
+        .update_at(id, values(&[(F::Username, "mario")]), 2)
+        .unwrap();
+    assert_eq!(
+        entries.get(id).unwrap().problems(),
+        [(F::Password, FieldProblem::Required)]
+    );
+    // Svuotarlo esplicitamente resta un errore, come in ogni modifica.
+    assert_eq!(
+        entries.update_at(id, values(&[(F::Password, "")]), 3),
+        Err(invalid(&[(F::Password, FieldProblem::Required)]))
+    );
+    entries
+        .update_at(id, values(&[(F::Password, "nuova")]), 3)
+        .unwrap();
+    assert!(!entries.get(id).unwrap().needs_review());
+    // Una voce nuova invece li richiede tutti.
+    assert_eq!(
+        add(K::Password, &[(F::Title, "t")]),
+        Err(invalid(&[(F::Password, FieldProblem::Required)]))
+    );
+}
+
+#[test]
+fn una_modifica_senza_campi_non_cambia_i_valori() {
+    // Anche con tutti i problemi possibili in una voce: la riscrittura resta identica.
+    let bytes = fs::read(seeds_dir().join("da-verificare")).unwrap();
+    let mut entries = parse(&bytes).unwrap();
+    let dates: Vec<_> = entries.iter().map(|e| (e.id(), e.modified())).collect();
+    for (id, modified) in dates {
+        entries.update_at(id, Vec::new(), modified).unwrap();
+    }
+    assert_eq!(records(&entries), bytes);
 }

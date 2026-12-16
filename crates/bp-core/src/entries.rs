@@ -14,17 +14,23 @@
 //!   u16      A allegati (al massimo 1 000), poi A volte: 16 byte id
 //! ```
 //!
-//! Esiste una sola forma valida per ogni insieme di voci (design fase 1, §1.6):
-//! - zero voci sono zero byte;
-//! - voci in ordine crescente di id, campi in ordine crescente di chiave, allegati in ordine
-//!   crescente di id, senza ripetizioni;
-//! - nessun valore vuoto: un campo non compilato non c'è;
-//! - ogni valore rispetta i controlli del suo campo, già normalizzato: i campi delle classi
-//!   elenco e dettaglio in NFC, IBAN e BIC senza spazi e in maiuscolo; i campi segreti
-//!   esattamente come scritti. I campi obbligatori ci sono sempre.
+//! La lettura è severa sulla struttura e tollerante sul contenuto (design fase 1, §1.6):
+//! - **struttura**, controllata in lettura: zero voci sono zero byte; voci in ordine
+//!   crescente di id, campi in ordine crescente di chiave, allegati in ordine crescente di
+//!   id, senza ripetizioni; tipi conosciuti e chiavi ammesse per il tipo; lunghezze coerenti
+//!   con i byte; valori non vuoti in UTF-8 valido; al massimo 10 000 voci e 1 000 allegati
+//!   per voce. Tutto il resto è `Corrupted`;
+//! - **contenuto**, controllato solo quando si aggiunge o si modifica una voce: campi
+//!   obbligatori, lunghezze in caratteri, caratteri di controllo, date, IBAN, BIC, valori a
+//!   scelta e forma normalizzata (NFC per le classi elenco e dettaglio, IBAN e BIC senza
+//!   spazi e in maiuscolo; i campi segreti esattamente come scritti). Un valore salvato che
+//!   non rispetta queste regole si legge così com'è, e la voce è da verificare
+//!   ([`Entry::problems`]): una versione con regole o tabelle Unicode diverse non rifiuta
+//!   mai una cassaforte integra.
 //!
-//! Il parsing rifiuta tutto il resto con `Corrupted`, così rileggere e riscrivere dà sempre
-//! gli stessi byte: è la proprietà che verifica il target di fuzzing `records`.
+//! Rileggere e riscrivere dà sempre gli stessi byte, anche con voci da verificare. Il target
+//! di fuzzing `records` lo verifica, insieme alla coerenza tra [`Entry::needs_review`] e i
+//! controlli di [`Entries::add`].
 //!
 //! I valori stanno in `Zeroizing<String>` di capacità esatta, e la scrittura usa un buffer
 //! `Zeroizing` di dimensione calcolata in anticipo (design v1, §9.1): nessuna riallocazione
@@ -49,8 +55,6 @@ const RECORDS_VERSION: u16 = 1;
 const RECORDS_HEADER_LEN: usize = 8 + 2 + 4;
 /// Id, tipo, due date, numero di campi e numero di allegati.
 const ENTRY_FIXED_LEN: usize = 16 + 1 + 8 + 8 + 2 + 2;
-/// La voce più corta possibile: la parte fissa più un titolo di un byte.
-const MIN_ENTRY_LEN: usize = ENTRY_FIXED_LEN + 2 + 4 + 1;
 /// Numero massimo di voci in una cassaforte.
 pub(crate) const MAX_ENTRIES: usize = 10_000;
 /// Numero massimo di allegati citati da una voce.
@@ -369,15 +373,6 @@ impl FieldKey {
         }
     }
 
-    /// Lunghezza massima del valore in byte UTF-8: 4 per carattere nei testi liberi, 1 negli
-    /// altri campi, che ammettono solo caratteri ASCII.
-    fn max_bytes(self) -> usize {
-        match self.rule() {
-            Rule::Text { max_chars, .. } => max_chars.saturating_mul(4),
-            _ => self.max_chars(),
-        }
-    }
-
     fn rule(self) -> Rule {
         match self {
             Self::Title => text(200),
@@ -461,6 +456,17 @@ impl FieldKey {
             Rule::Bic if is_valid_bic(value) => Ok(()),
             Rule::Bic => Err(FieldProblem::InvalidBic),
         }
+    }
+
+    /// Controlla un valore letto dai record (design fase 1, §1.6): le regole di `check`, più
+    /// la forma in cui `normalize` salva un valore nuovo. Per IBAN e BIC la forma la controlla
+    /// già `check`, che ammette solo maiuscole e cifre.
+    fn check_stored(self, value: &str) -> Result<(), FieldProblem> {
+        self.check(value)?;
+        if self.uses_nfc() && !is_nfc(value) {
+            return Err(FieldProblem::NotNormalized);
+        }
+        Ok(())
     }
 
     /// Se il valore si salva in NFC (design fase 1, §1.6): sì per le classi elenco e
@@ -575,7 +581,8 @@ fn is_valid_bic(value: &str) -> bool {
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
 }
 
-/// Perché il valore di un campo non è accettato. Non contiene mai il valore.
+/// Perché il valore di un campo non è accettato, in una richiesta, o è da verificare, in una
+/// voce letta dai record ([`Entry::problems`]). Non contiene mai il valore.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldProblem {
@@ -583,7 +590,7 @@ pub enum FieldProblem {
     NotAllowed,
     /// Il campo compare più di una volta nella stessa richiesta.
     Repeated,
-    /// Il campo è obbligatorio ed è vuoto.
+    /// Il campo è obbligatorio ed è vuoto, o manca.
     Required,
     /// Il valore supera la lunghezza massima.
     TooLong,
@@ -597,6 +604,9 @@ pub enum FieldProblem {
     InvalidBic,
     /// Il valore non è tra quelli ammessi.
     InvalidChoice,
+    /// Il valore salvato non è nella forma normalizzata (NFC). Solo in [`Entry::problems`]:
+    /// i valori nuovi li normalizza bp-core.
+    NotNormalized,
 }
 
 impl fmt::Display for FieldProblem {
@@ -611,6 +621,7 @@ impl fmt::Display for FieldProblem {
             Self::InvalidIban => "non è un IBAN valido",
             Self::InvalidBic => "non è un BIC valido (8 o 11 lettere e cifre)",
             Self::InvalidChoice => "non è tra i valori ammessi",
+            Self::NotNormalized => "non è in forma Unicode normalizzata (NFC)",
         })
     }
 }
@@ -735,6 +746,38 @@ impl Entry {
         &self.attachments
     }
 
+    /// Le regole del contenuto che i valori salvati non rispettano, una per chiave, in ordine
+    /// di codice (design fase 1, §1.6). Non contiene mai i valori.
+    ///
+    /// Una voce aggiunta con [`Entries::add`] non ne ha. Una letta dai record può averne, per
+    /// esempio se l'ha scritta una versione con regole diverse. [`Entries::update`] controlla
+    /// solo i campi che cambia: una voce da verificare resta tale finché non si correggono i
+    /// campi segnalati.
+    #[must_use]
+    pub fn problems(&self) -> Vec<(FieldKey, FieldProblem)> {
+        self.problem_iter().collect()
+    }
+
+    /// Se la voce è da verificare, cioè se [`Entry::problems`] non è vuoto. L'interfaccia lo
+    /// segnala nell'elenco e nel dettaglio.
+    #[must_use]
+    pub fn needs_review(&self) -> bool {
+        self.problem_iter().next().is_some()
+    }
+
+    fn problem_iter(&self) -> impl Iterator<Item = (FieldKey, FieldProblem)> + '_ {
+        // I campi salvati sono tutti tra quelli del tipo, controllato in lettura.
+        self.kind
+            .fields()
+            .iter()
+            .filter_map(|&key| match self.field(key) {
+                Some(value) => key.check_stored(value).err().map(|p| (key, p)),
+                None => key.is_required().then_some((key, FieldProblem::Required)),
+            })
+    }
+
+    /// Legge una voce controllando solo la struttura (design fase 1, §1.6). Le regole del
+    /// contenuto le riporta [`Entry::problems`].
     fn parse(r: &mut Reader<'_>) -> Result<Self, VaultError> {
         let id = EntryId(r.array()?);
         let kind = EntryKind::from_code(r.u8()?).ok_or(VaultError::Corrupted)?;
@@ -757,24 +800,16 @@ impl Entry {
             let key = FieldKey::from_code(code)
                 .filter(|k| allowed.contains(k))
                 .ok_or(VaultError::Corrupted)?;
+            // Nessun limite oltre i byte presenti: `take` rifiuta una lunghezza che va oltre
+            // la fine prima di allocare, e i limiti in caratteri sono regole del contenuto.
             let len = usize::try_from(r.u32()?).map_err(|_| VaultError::Corrupted)?;
-            if len == 0 || len > key.max_bytes() {
+            if len == 0 {
                 return Err(VaultError::Corrupted);
             }
             let text = std::str::from_utf8(r.take(len)?).map_err(|_| VaultError::Corrupted)?;
-            key.check(text).map_err(|_| VaultError::Corrupted)?;
-            if key.uses_nfc() && !is_nfc(text) {
-                return Err(VaultError::Corrupted);
-            }
             let mut value = Zeroizing::new(String::with_capacity(len));
             value.push_str(text);
             fields.push((key, value));
-        }
-        let missing = allowed
-            .iter()
-            .any(|k| k.is_required() && !fields.iter().any(|(f, _)| f == k));
-        if missing {
-            return Err(VaultError::Corrupted);
         }
 
         let count = usize::from(r.u16()?);
@@ -844,13 +879,13 @@ impl fmt::Debug for Entry {
 /// Un cambiamento già controllato: `None` toglie il campo.
 type Change = (FieldKey, Option<Zeroizing<String>>);
 
-/// Controlla e normalizza i valori di una richiesta, per una voce di tipo `kind` che ha già
-/// i campi `existing`. Un valore vuoto toglie il campo. Restituisce tutti i problemi
-/// insieme, uno per chiave, così l'interfaccia li mostra tutti in una volta.
+/// Controlla e normalizza i valori di una richiesta, per una voce nuova di tipo `kind` o per
+/// una modifica. Un valore vuoto toglie il campo. Restituisce tutti i problemi insieme, uno
+/// per chiave, così l'interfaccia li mostra tutti in una volta.
 fn prepare(
     kind: EntryKind,
     values: FieldValues,
-    existing: &[(FieldKey, Zeroizing<String>)],
+    new_entry: bool,
 ) -> Result<Vec<Change>, EntryError> {
     let allowed = kind.fields();
     let mut problems: Vec<(FieldKey, FieldProblem)> = Vec::new();
@@ -876,10 +911,12 @@ fn prepare(
             Err(problem) => problems.push((key, problem)),
         }
     }
+    // Campi obbligatori: in una voce nuova tutti; in una modifica solo quelli che cambiano,
+    // così una voce da verificare si corregge un campo alla volta (design fase 1, §1.6).
     for &key in allowed.iter().filter(|k| k.is_required()) {
         let filled = match changes.iter().find(|(k, _)| *k == key) {
             Some((_, value)) => value.is_some(),
-            None => existing.iter().any(|(k, _)| *k == key),
+            None => !new_entry,
         };
         if !filled && !problems.iter().any(|(k, _)| *k == key) {
             problems.push((key, FieldProblem::Required));
@@ -934,11 +971,13 @@ impl Entries {
         Self { list: Vec::new() }
     }
 
-    /// Legge i record di una cassaforte ([`crate::UnlockedVault::records`]).
+    /// Legge i record di una cassaforte ([`crate::UnlockedVault::records`]). I valori che non
+    /// rispettano le regole del contenuto si leggono così come sono, e le loro voci sono da
+    /// verificare ([`Entry::needs_review`]).
     ///
     /// # Errors
-    /// `Corrupted` se i record non sono nella forma valida; `UnsupportedVersion` se la
-    /// versione dei record non è conosciuta da questa build.
+    /// `Corrupted` se la struttura dei record non è valida (design fase 1, §1.6);
+    /// `UnsupportedVersion` se la versione dei record non è conosciuta da questa build.
     pub fn from_records(records: &SecretBytes) -> Result<Self, VaultError> {
         let bytes = records.expose();
         if bytes.is_empty() {
@@ -958,7 +997,7 @@ impl Entries {
         }
         // Capacità limitata da ciò che i byte possono davvero contenere: un numero di voci
         // gonfiato non fa allocare memoria inutile.
-        let mut list: Vec<Entry> = Vec::with_capacity(count.min(r.remaining() / MIN_ENTRY_LEN));
+        let mut list: Vec<Entry> = Vec::with_capacity(count.min(r.remaining() / ENTRY_FIXED_LEN));
         for _ in 0..count {
             let entry = Entry::parse(&mut r)?;
             if list.last().is_some_and(|p| p.id >= entry.id) {
@@ -1031,7 +1070,8 @@ impl Entries {
     }
 
     /// Cambia i campi indicati di una voce: un valore vuoto toglie il campo, i campi non
-    /// indicati restano come sono. Se un campo non è accettato, la voce non cambia.
+    /// indicati restano come sono, anche in una voce da verificare. Le regole del contenuto
+    /// valgono per i campi indicati; se uno non è accettato, la voce non cambia.
     ///
     /// # Errors
     /// `NotFound`, oppure `Invalid` con tutti i campi non accettati.
@@ -1071,7 +1111,7 @@ impl Entries {
             return Err(EntryError::TooManyEntries);
         }
         let mut fields = Vec::with_capacity(kind.fields().len());
-        let changes = prepare(kind, values, &fields)?;
+        let changes = prepare(kind, values, true)?;
         apply(&mut fields, changes);
         let (id, i) = self.new_id()?;
         self.list.insert(
@@ -1096,7 +1136,7 @@ impl Entries {
     ) -> Result<(), EntryError> {
         let i = self.position(id).map_err(|_| EntryError::NotFound)?;
         let entry = self.list.get_mut(i).ok_or(EntryError::NotFound)?;
-        let changes = prepare(entry.kind, values, &entry.fields)?;
+        let changes = prepare(entry.kind, values, false)?;
         apply(&mut entry.fields, changes);
         entry.modified = now;
         Ok(())

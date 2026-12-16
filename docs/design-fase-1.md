@@ -1,6 +1,6 @@
 # Design: fase 1, la cassaforte nell'app
 
-Stato: **APPROVATO** con modifiche (revisione 1, 16 dicembre 2026). `arboard` è approvata per Windows e Linux; su macOS gli appunti si scrivono con `objc2-app-kit` (§4), e `objc2-foundation` è **da confermare** (§9). I dettagli del formato dei record sono fissati nel passo A (revisione 2, §1.6). Le decisioni sono nel §11, la storia delle revisioni nell'appendice A.
+Stato: **APPROVATO** con modifiche (revisione 1, 16 dicembre 2026). `arboard` è approvata per Windows e Linux; su macOS gli appunti si scrivono con `objc2-app-kit` (§4), e `objc2-foundation` è **da confermare** (§9). I dettagli del formato dei record sono fissati nel passo A (revisioni 2 e 3, §1.6). Le decisioni sono nel §11, la storia delle revisioni nell'appendice A.
 
 Si appoggia al formato `.bpvault` v1 e all'API di bp-core ([design-bpvault-v1.md](design-bpvault-v1.md)), che non cambiano. Il formato v1 lascia "opachi" i record dentro il file `vault`: questo documento ne definisce il contenuto (§1.4). A bp-core servono tre piccole aggiunte (§7). Le decisioni prese sono raccolte nel §11.
 
@@ -126,11 +126,11 @@ Regole:
 
 - **Cassaforte nuova:** zero byte di record valgono "nessuna voce", così una cassaforte creata da bp-core si apre senza conversioni.
 - **Chiavi dei campi:** devono essere ammesse per il tipo, senza ripetizioni, in ordine crescente. Gli id delle voci sono unici.
-- **Valori:** ogni valore rispetta i controlli del §1.2, e il titolo c'è sempre.
+- **Valori:** ogni valore nuovo rispetta i controlli del §1.2, e il titolo c'è sempre. In lettura questi controlli non danno errori: un valore fuori regola si carica così com'è, e la voce è da verificare (§1.6).
 - **Limiti:** al massimo 10 000 voci; il totale resta comunque sotto il limite di 64 MiB del file `vault`.
-- **Errori:** un'incoerenza dà `Corrupted`, come nel resto del contenuto. Una versione sconosciuta dà `UnsupportedVersion`.
+- **Errori:** un errore di struttura dà `Corrupted` (§1.6), come nel resto del contenuto. Una versione sconosciuta dà `UnsupportedVersion`.
 - **Allegati mancanti:** un riferimento a un allegato che l'indice non contiene si toglie all'apertura e si segnala, ma non è un errore, perché la voce resta utile.
-- **Serializzazione canonica:** campi in ordine e nessuna variante, così il fuzzing può verificare che rileggere e riscrivere dia gli stessi byte.
+- **Serializzazione canonica:** campi in ordine e nessuna variante, così il fuzzing può verificare che rileggere e riscrivere dia gli stessi byte, anche con voci da verificare.
 
 Cambiare questo formato richiederà una nuova versione dei record e una conversione testata, come per il formato del file (regola del progetto).
 
@@ -158,13 +158,31 @@ Fissati con l'implementazione (passo A), dentro le regole del §1.4. Fanno parte
 - tipo di documento: `carta_identita`, `passaporto`, `patente`, `tessera_sanitaria`, `codice_fiscale`, `permesso_soggiorno`, `altro`;
 - tipo di polizza: `auto`, `casa`, `vita`, `salute`, `viaggio`, `altro`.
 
-**Una sola forma per ogni insieme di voci:**
+**Lettura: severa sulla struttura, tollerante sul contenuto** (revisione 3). Il motivo: una versione futura con regole o tabelle Unicode diverse non deve mai rifiutare una cassaforte integra. L'integrità la garantisce la cifratura autenticata del file `vault`; il parsing dei record controlla che i byte abbiano la forma del formato.
 
-- zero voci sono zero byte; un'intestazione con V = 0 è `Corrupted`;
-- voci in ordine crescente di id, allegati di una voce in ordine crescente di id, senza ripetizioni;
-- un campo non compilato non c'è: un valore di lunghezza zero è `Corrupted`;
-- IBAN e BIC si salvano già normalizzati, senza spazi e in maiuscolo; in altra forma sono `Corrupted`;
-- i campi delle classi elenco e dettaglio si salvano in NFC; un valore non in NFC è `Corrupted`. I campi segreti no: si leggono e si riscrivono byte per byte.
+- **Errori di struttura, che danno `Corrupted`:**
+  - magic sbagliato, byte mancanti o in più (una versione sconosciuta dà `UnsupportedVersion`);
+  - zero voci sono zero byte: un'intestazione con V = 0 è `Corrupted`; V va da 1 a 10 000;
+  - voci in ordine crescente di id, senza ripetizioni; tipo da 1 a 5;
+  - chiavi conosciute e ammesse per il tipo, in ordine crescente, senza ripetizioni;
+  - lunghezze coerenti con i byte presenti; valori in UTF-8 valido; un campo non compilato non c'è, quindi un valore di lunghezza zero è `Corrupted`;
+  - al massimo 1 000 allegati per voce, in ordine crescente di id, senza ripetizioni.
+- **Regole del contenuto,** controllate solo quando si aggiunge o si modifica una voce:
+  - campi obbligatori presenti e non fatti di soli spazi;
+  - limiti in caratteri e caratteri di controllo;
+  - date, IBAN, BIC e valori a scelta conosciuti;
+  - forma normalizzata: NFC per le classi elenco e dettaglio, IBAN e BIC senza spazi e in maiuscolo. I campi segreti si salvano esattamente come scritti, quindi non sono mai "da normalizzare".
+- **Voci da verificare:**
+  - **in lettura,** un valore che non rispetta le regole del contenuto si carica così com'è, byte per byte, senza normalizzarlo, e la voce è da verificare. bp-core lo dice con `Entry::needs_review()` e `Entry::problems()`: chiave e problema per ogni campo segnalato, mai il valore. Ai problemi della validazione si aggiunge `NotNormalized`, per un valore non in NFC;
+  - **in aggiunta** (`entry_add`), le regole valgono per tutti i campi;
+  - **in modifica** (`entry_update`), valgono per i campi indicati. Gli altri restano come sono, anche se segnalati: così una voce da verificare si corregge un campo alla volta, e si modifica senza dover rimandare i campi segreti, che l'interfaccia non ha. Svuotare un campo obbligatorio resta un errore;
+  - una voce torna in regola quando tutti i campi segnalati sono corretti. Una voce aggiunta da questa versione non è mai da verificare.
+- **Una sola forma per ogni insieme di voci:** rileggere e riscrivere dà sempre gli stessi byte, anche con voci da verificare. Il target di fuzzing `records` lo verifica, insieme a due proprietà:
+  - una modifica senza campi lascia i byte identici;
+  - una voce è da verificare esattamente quando i suoi valori, aggiunti come voce nuova, non sarebbero accettati così come sono.
+- **Nell'interfaccia** (§2.3, §6.3): le righe dell'elenco dicono se la voce è da verificare, `vault_unlock` restituisce tra gli avvisi quante sono, e il dettaglio mostra il problema sotto ogni campo segnalato.
+  - I valori si mostrano sempre come testo, mai come HTML: anche un valore fuori regola, per esempio con caratteri di controllo, non cambia la pagina.
+  - Un titolo mancante si mostra come "(senza titolo)".
 
 **Altri dettagli:**
 
@@ -174,9 +192,8 @@ Fissati con l'implementazione (passo A), dentro le regole del §1.4. Fanno parte
 - **campi obbligatori:** devono contenere almeno un carattere che non sia uno spazio;
 - **caratteri di controllo:** quelli della categoria Unicode Cc, compresi tabulazione e `\r`; l'a capo `\n` è ammesso solo nelle note;
 - **date:** anno da 0001 a 9999, giorno esistente nel calendario gregoriano;
-- **limiti in byte:** in lettura un valore non supera 4 byte per carattere del suo limite, prima ancora di controllare i caratteri;
-- **allegati:** al massimo 1 000 per voce;
-- **errori di validazione:** bp-core restituisce tutti i campi non accettati insieme, uno per chiave, ciascuno con il suo problema: non previsto per il tipo, ripetuto, obbligatorio, troppo lungo, carattere non ammesso, data, IBAN, BIC o valore a scelta non validi. Se un campo non è accettato, la voce non cambia.
+- **lunghezze in lettura:** nessun limite oltre i byte presenti. Una lunghezza che va oltre la fine si rifiuta prima di allocare memoria; i limiti in caratteri sono regole del contenuto;
+- **errori di validazione:** bp-core restituisce tutti i campi non accettati insieme, uno per chiave, ciascuno con il suo problema: non previsto per il tipo, ripetuto, obbligatorio, troppo lungo, carattere non ammesso, data, IBAN, BIC o valore a scelta non validi. Se un campo non è accettato, la voce non cambia. Gli stessi problemi, più `NotNormalized`, descrivono le voci da verificare.
 
 ## 2. Confine tra Tauri e interfaccia
 
@@ -205,11 +222,11 @@ Sessione = { cassaforte: UnlockedVault, voci: Entries, nome: String,
 | `app_status` | — | stato (nessuna cassaforte nota / bloccata / aperta), nome della cassaforte nota | all'avvio |
 | `vault_create` | password, conferma | nome, esito del salvataggio | la cartella si sceglie con la finestra di sistema aperta dal Rust (§2.5); controlla le regole sulla password (§5.2) |
 | `vault_open_other` | — | nome | finestra di sistema per scegliere una cassaforte esistente; non la apre, la ricorda |
-| `vault_unlock` | password | elenco delle voci (classe E), avvisi | errore uguale per password sbagliata e file manomesso (design v1); tra gli avvisi quello di versione precedente (§3.5) |
+| `vault_unlock` | password | elenco delle voci (classe E), avvisi | errore uguale per password sbagliata e file manomesso (design v1); tra gli avvisi quello di versione precedente (§3.5) e quante voci sono da verificare (§1.6) |
 | `vault_accept_older` | — | — | l'utente conferma di aver rimesso lui una copia più vecchia: l'app accetta la generazione attuale (§3.5) |
 | `vault_lock` | — | — | blocco manuale (§3) |
-| `entry_list` | — | elenco delle voci (classe E) | dopo ogni modifica |
-| `entry_get` | id | campi D; per i campi S solo "compilato sì/no" | |
+| `entry_list` | — | elenco delle voci (classe E) | dopo ogni modifica; ogni riga dice anche se la voce è da verificare (§1.6) |
+| `entry_get` | id | campi D; per i campi S solo "compilato sì/no"; i problemi della voce da verificare | per ogni campo segnalato solo chiave e problema, mai il valore, anche per i campi S |
 | `entry_add` | tipo, titolo, campi, note | riga dell'elenco della nuova voce, esito del salvataggio | controlli in bp-core; salva subito |
 | `entry_update` | id, campi cambiati | come `entry_add` | un campo S lasciato vuoto resta com'è; per svuotarlo serve una richiesta esplicita |
 | `entry_delete` | id | esito del salvataggio | conferma nell'interfaccia prima della chiamata |
@@ -435,6 +452,10 @@ avvio ─► nessuna cassaforte nota ─► Crea cassaforte ──────�
   - i campi D;
   - i campi S come `••••••••`, con "Mostra" e "Copia";
   - "Elimina", con conferma.
+- **Voci da verificare** (§1.6):
+  - nella riga, un'icona con il testo "Da verificare";
+  - in alto, finché ce ne sono, un avviso con il loro numero: "Alcune voci hanno valori che questa versione non accetta più così come sono: aprile per correggerli";
+  - nel dettaglio, sotto ogni campo segnalato, il problema in italiano. Si corregge un campo alla volta.
 - **Avviso persistente** se l'ultimo salvataggio non è confermato (`save-warning`).
 
 ### 6.4 Aggiungi voce
@@ -474,7 +495,7 @@ avvio ─► nessuna cassaforte nota ─► Crea cassaforte ──────�
 
 ## 7. Aggiunte a bp-core
 
-- **Modulo `entries`** (§1.4–1.5): tipi, controlli, lettura e scrittura del formato dei record. Ha test e un nuovo target di fuzzing `records`.
+- **Modulo `entries`** (§1.4–1.6): tipi, controlli, lettura e scrittura del formato dei record. La lettura è severa sulla struttura e tollerante sul contenuto, con le voci da verificare. Ha test e un nuovo target di fuzzing `records`.
 - **`check_password_rules(&Password) -> Result<(), PasswordRuleError>`** (§5.2), con gli errori `TooShort`, `TooLong` e `Common`. L'elenco delle password comuni sta in `crates/bp-core/data/password-comuni.txt`, incluso con `include_str!`; un test verifica che sia ordinato, senza ripetizioni, ASCII, di 1 000 righe, tutte di almeno 12 caratteri.
 - **`UnlockedVault::vault_id()` e `UnlockedVault::generation()`**, in sola lettura, per l'avviso di ritorno a una versione precedente. Nessuno dei due è un segreto: `vault_id` è scritto in chiaro nell'intestazione.
 
@@ -541,3 +562,4 @@ Aggiunte richieste con l'approvazione: protezione della finestra e strumenti per
 | 0 | 16/12/2026 | Proposta: modello dei dati, confine, blocco, appunti, regole sul JavaScript, schermate minime. |
 | 1 | 16/12/2026 | Approvata con modifiche: elenco di password comuni in bp-core, avviso di versione precedente subito, dipendenze approvate, `arboard` solo per Windows e Linux, appunti di macOS con `objc2-app-kit` e "solo questo dispositivo"; aggiunti protezione della finestra, strumenti per sviluppatori disattivati, appunti universali di Apple, soglia della sospensione, accessibilità. |
 | 2 | 16/12/2026 | Passo A: codici e dettagli del formato dei record (§1.6), con la NFC sui campi elenco e dettaglio e i campi segreti esattamente come scritti; filtri dell'elenco delle password comuni (§5.2). Nessun cambiamento alle decisioni. |
+| 3 | 16/12/2026 | Lettura dei record severa sulla struttura e tollerante sul contenuto: i valori fuori regola si caricano così come sono e la voce è da verificare; le regole del contenuto valgono in aggiunta e, per i campi indicati, in modifica (§1.4, §1.6); avvisi nell'interfaccia (§2.3, §6.3). |
