@@ -1,6 +1,6 @@
 # Design: fase 1, la cassaforte nell'app
 
-Stato: **APPROVATO** con modifiche (revisione 1, 16 dicembre 2026). `arboard` è approvata per Windows e Linux; su macOS gli appunti si scrivono con `objc2-app-kit` e `objc2-foundation`, approvate anche loro (§4, §9). I dettagli del formato dei record sono fissati nel passo A (revisioni 2 e 3, §1.6). Il passo B propone la revisione 4 (§11, decisione 12), **da approvare**. Le decisioni sono nel §11, la storia delle revisioni nell'appendice A.
+Stato: **APPROVATO** con modifiche (revisione 1, 16 dicembre 2026). `arboard` è approvata per Windows e Linux; su macOS gli appunti si scrivono con `objc2-app-kit` e `objc2-foundation`, approvate anche loro (§4, §9). I dettagli del formato dei record sono fissati nel passo A (revisioni 2 e 3, §1.6). La revisione 4, proposta nel passo B, è approvata (§11, decisione 12). Le decisioni sono nel §11, la storia delle revisioni nell'appendice A.
 
 Si appoggia al formato `.bpvault` v1 e all'API di bp-core ([design-bpvault-v1.md](design-bpvault-v1.md)), che non cambiano. Il formato v1 lascia "opachi" i record dentro il file `vault`: questo documento ne definisce il contenuto (§1.4). A bp-core servono tre piccole aggiunte (§7). Le decisioni prese sono raccolte nel §11.
 
@@ -220,7 +220,7 @@ Sessione = { cassaforte: UnlockedVault, voci: Entries, nome: String,
 | Comando | Riceve | Restituisce | Note |
 | --- | --- | --- | --- |
 | `app_status` | — | stato (nessuna cassaforte nota / bloccata / aperta), nome della cassaforte nota | all'avvio |
-| `vault_choose_location` | — | nome, oppure niente se l'utente annulla | *revisione 4, da approvare:* "Scegli dove salvarla" (§6.1). Apre dal Rust la finestra di sistema (§2.5) e ricorda il luogo; la cartella prende l'estensione `.bpvault` se manca |
+| `vault_choose_location` | — | nome, oppure niente se l'utente annulla | "Scegli dove salvarla" (§6.1; revisione 4). Apre dal Rust la finestra di sistema (§2.5) e ricorda il luogo; la cartella prende l'estensione `.bpvault` se manca |
 | `vault_create` | password, conferma | nome, esito del salvataggio | crea la cassaforte nel luogo scelto con `vault_choose_location`; controlla che le due password coincidano e le regole sulla password (§5.2) |
 | `vault_open_other` | — | nome, oppure niente se l'utente annulla | finestra di sistema per scegliere una cassaforte esistente; non la apre, la ricorda |
 | `vault_unlock` | password | elenco delle voci (classe E), avvisi | errore uguale per password sbagliata e file manomesso (design v1); tra gli avvisi quello di versione precedente (§3.5) e quante voci sono da verificare (§1.6) |
@@ -564,7 +564,7 @@ Revisione 3 (16 dicembre 2026), approvata con le tre scelte proposte:
     - **Un campo obbligatorio mancante** è una regola del contenuto: la voce si carica ed è da verificare.
     - **I limiti di numero,** 10 000 voci e 1 000 allegati per voce, restano errori di struttura. Le lunghezze dei valori non hanno limiti in lettura oltre i byte presenti.
 
-Revisione 4 (16 dicembre 2026), proposta nel passo B, **da approvare**:
+Revisione 4 (16 dicembre 2026), proposta nel passo B e approvata:
 
 12. **Guscio Tauri.**
     - **Nuovo comando `vault_choose_location`** (§2.3). Il §6.1 ha un pulsante "Scegli dove salvarla" separato dalla password, che la tabella dei comandi non prevedeva. Con un comando a parte la password non resta nel guscio mentre la finestra di sistema è aperta.
@@ -583,4 +583,4 @@ Revisione 4 (16 dicembre 2026), proposta nel passo B, **da approvare**:
 | 1 | 16/12/2026 | Approvata con modifiche: elenco di password comuni in bp-core, avviso di versione precedente subito, dipendenze approvate, `arboard` solo per Windows e Linux, appunti di macOS con `objc2-app-kit` e "solo questo dispositivo"; aggiunti protezione della finestra, strumenti per sviluppatori disattivati, appunti universali di Apple, soglia della sospensione, accessibilità. |
 | 2 | 16/12/2026 | Passo A: codici e dettagli del formato dei record (§1.6), con la NFC sui campi elenco e dettaglio e i campi segreti esattamente come scritti; filtri dell'elenco delle password comuni (§5.2). Nessun cambiamento alle decisioni. |
 | 3 | 16/12/2026 | Lettura dei record severa sulla struttura e tollerante sul contenuto: i valori fuori regola si caricano così come sono e la voce è da verificare; le regole del contenuto valgono in aggiunta e, per i campi indicati, in modifica (§1.4, §1.6); avvisi nell'interfaccia (§2.3, §6.3). Approvata con le tre scelte del §11, decisione 11. |
-| 4 | 16/12/2026 | Passo B, proposta da approvare: comando `vault_choose_location`, contrassegno "riservato" prima del valore su macOS, `arboard` solo per Windows e Linux, ripetizione al blocco di un salvataggio non confermato, limite delle cassaforti ricordate (§11, decisione 12). |
+| 4 | 16/12/2026 | Passo B: comando `vault_choose_location`, contrassegno "riservato" prima del valore su macOS, `arboard` solo per Windows e Linux, ripetizione al blocco di un salvataggio non confermato, limite delle cassaforti ricordate. Approvata (§11, decisione 12). |
