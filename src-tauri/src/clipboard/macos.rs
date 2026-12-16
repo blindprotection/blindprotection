@@ -141,4 +141,24 @@ mod tests {
         assert!(!clear_if_unchanged(&pb, first));
         assert!(clear_if_unchanged(&pb, second));
     }
+
+    /// Prova a mano degli appunti universali, con gli appunti veri e lo stesso codice
+    /// dell'app: copia un valore di prova, aspetta 30 secondi e svuota.
+    /// `cargo test -p blind-protection prova_a_mano -- --ignored --nocapture`
+    #[test]
+    #[ignore = "scrive negli appunti dell'utente: solo a mano"]
+    fn prova_a_mano_appunti_universali() {
+        let mut clipboard = super::super::Clipboard::new(Box::new(MacClipboard::new()));
+        let Ok(id) = clipboard.copy("Blind Protection, prova degli appunti") else {
+            panic!("la copia non è riuscita");
+        };
+        println!("Copiato \"Blind Protection, prova degli appunti\".");
+        println!("Hai 30 secondi: incolla sul Mac (deve riuscire) e sull'iPhone (non deve).");
+        std::thread::sleep(super::super::CLEAR_AFTER);
+        match clipboard.clear_if_ours(Some(id)) {
+            Ok(true) => println!("Appunti svuotati: incollando ora sul Mac non esce nulla."),
+            Ok(false) => println!("Nel frattempo hai copiato altro: gli appunti restano così."),
+            Err(_) => panic!("lo svuotamento non è riuscito"),
+        }
+    }
 }
