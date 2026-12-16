@@ -2,7 +2,7 @@
 
 Stato: **APPROVATO** (revisione 2, 11 dicembre 2026). Specifica di riferimento per l'implementazione. Le decisioni prese sono raccolte nel §11, la storia delle revisioni nell'appendice A.
 
-**Regola del piano:** qualunque modifica al formato su disco richiede un nuovo numero di versione e una migrazione testata.
+**Regola del progetto:** qualunque modifica al formato su disco richiede un nuovo numero di versione e una migrazione testata.
 
 ---
 

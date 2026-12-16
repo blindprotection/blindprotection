@@ -6,4 +6,4 @@
 | `v1-allegato/` | Cassaforte v1 completa con un allegato (design §10): stessa password e stessi parametri; record `Blind Protection: vettore v1 con un allegato`; un allegato di 58 byte (`%PDF-1.7 finto: …`) in `allegati/<id>.bpatt`, 4188 byte su disco (76 + 4096 + 16). |
 
 I test `vettore_di_prova_v1` e `vettore_di_prova_v1_con_allegato` verificano che i file si aprano, che l'intestazione si riserializzi identica e che l'allegato si legga.
-Se fallisce, il formato è cambiato: serve una nuova versione e una migrazione (regola del piano), non un nuovo vettore.
+Se fallisce, il formato è cambiato: serve una nuova versione e una migrazione (regola del progetto, in cima a `docs/design-bpvault-v1.md`), non un nuovo vettore.

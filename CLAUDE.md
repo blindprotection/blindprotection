@@ -1,7 +1,8 @@
 # Blind Protection
 
 App open source che protegge i dati personali senza poterli vedere.
-Tutto è cifrato sul dispositivo. Il piano completo è in docs/piano.md.
+Tutto è cifrato sul dispositivo. Il piano completo è in docs/piano.md: è privato, resta solo
+su questo Mac e non sta nel repository (è nel .gitignore). Non citarlo nei file pubblicati.
 
 ## Struttura
 - crates/bp-core: nucleo Rust (cifratura, cassaforte, Shamir). Nessuna dipendenza da Tauri, nessuna rete.

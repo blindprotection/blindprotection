@@ -1,6 +1,6 @@
 # Gate A: fuzzing del nucleo
 
-Risultato del fuzzing richiesto dal Gate A (design §10.1, piano §Fase 1): ogni target deve girare **almeno un'ora senza errori**.
+Risultato del fuzzing richiesto dal Gate A (design §10.1): ogni target deve girare **almeno un'ora senza errori**.
 
 **Esito: superato.** Tre target, un'ora ciascuno, zero crash, zero errori di memoria, zero timeout.
 

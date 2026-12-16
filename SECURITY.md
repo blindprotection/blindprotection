@@ -43,7 +43,7 @@ Il progetto è mantenuto da una sola persona nel tempo libero: i tempi sono un i
 
 ## Cosa non rientra
 
-Come scritto nel modello delle minacce (`docs/piano.md`), l'app non può proteggere da:
+L'app non può proteggere da:
 
 - un attaccante che controlla completamente un dispositivo già sbloccato;
 - chi rivela volontariamente la propria password principale;

@@ -6,3 +6,6 @@ ui/dist/
 .env
 .env.*
 *.bpvault
+
+# Piano privato del progetto: resta solo sul computer di chi sviluppa, non nel repository.
+docs/piano.md
