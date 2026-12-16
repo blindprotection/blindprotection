@@ -52,6 +52,18 @@ jobs:
             echo "bp-core dipende da crate vietati:"; echo "$trovati"; exit 1
           fi
 
+      - name: Nessuno strumento per sviluppatori nell'app (design fase 1, §2.8)
+        run: |
+          if cargo tree -p blind-protection -e features --target all | grep -F 'tauri feature "devtools"'; then
+            echo "La feature devtools di Tauri è attiva"; exit 1
+          fi
+          if jq -e '[.app.windows[] | select(.devtools == true)] | length > 0' src-tauri/tauri.conf.json; then
+            echo "Una finestra ha devtools attivo in tauri.conf.json"; exit 1
+          fi
+          if grep -rnE 'open_devtools|\.devtools\(' src-tauri/src; then
+            echo "Il codice del guscio apre gli strumenti per sviluppatori"; exit 1
+          fi
+
       - name: Test di bp-core
         run: cargo test -p bp-core --all-targets
 
@@ -60,6 +72,37 @@ jobs:
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+  shell:
+    # Il codice degli appunti è diverso per sistema: su macOS AppKit, su Windows arboard con le
+    # esclusioni (design fase 1, §4). Linux è già nel job "Test e clippy".
+    name: Guscio su ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-15
+          - name: Windows
+            os: windows-2025
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Clippy del guscio
+        run: cargo clippy -p blind-protection --all-targets -- -D warnings
+
+      - name: Test del guscio
+        run: cargo test -p blind-protection --all-targets
 
   ui:
     name: Interfaccia (TypeScript)
