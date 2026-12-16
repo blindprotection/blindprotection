@@ -1,6 +1,6 @@
 # Design: fase 1, la cassaforte nell'app
 
-Stato: **APPROVATO** con modifiche (revisione 1, 16 dicembre 2026). Le decisioni sono nel §11, la storia delle revisioni nell'appendice A.
+Stato: **APPROVATO** con modifiche (revisione 1, 16 dicembre 2026), con i dettagli del formato dei record fissati nel passo A (revisione 2, §1.6). Le decisioni sono nel §11, la storia delle revisioni nell'appendice A.
 
 Si appoggia al formato `.bpvault` v1 e all'API di bp-core ([design-bpvault-v1.md](design-bpvault-v1.md)), che non cambiano. Il formato v1 lascia "opachi" i record dentro il file `vault`: questo documento ne definisce il contenuto (§1.4). A bp-core servono tre piccole aggiunte (§7). Le decisioni prese sono raccolte nel §11.
 
@@ -137,6 +137,43 @@ Cambiare questo formato richiederà una nuova versione dei record e una conversi
 ### 1.5 Dove vive
 
 Un nuovo modulo `entries` in bp-core contiene i tipi (`Entry`, `EntryKind`, `FieldKey`), i controlli, la lettura e la scrittura del formato. Il motivo: bp-core è l'unico pezzo che vede i dati in chiaro, e ha già le regole per farlo bene (memoria azzerata, nessuna rete, niente `unsafe`, fuzzing). Ogni valore sta in un `Zeroizing<String>`, e la serializzazione usa un buffer `Zeroizing` di capacità calcolata in anticipo, come per il contenuto del file `vault` (design v1, §9.1).
+
+### 1.6 Codici e dettagli del formato
+
+Fissati con l'implementazione (passo A), dentro le regole del §1.4. Fanno parte del formato: cambiarli richiede una nuova versione dei record.
+
+**Codici delle chiavi** (u16). Titolo e note sono comuni a tutti i tipi; ogni altra chiave appartiene a un solo tipo.
+
+| Tipo (codice) | Chiavi |
+| --- | --- |
+| tutti | 1 titolo, 2 note |
+| Password (1) | 10 nome utente o email, 11 sito o servizio, 12 password |
+| Documento (2) | 20 tipo di documento, 21 intestatario, 22 numero, 23 rilasciato da, 24 data di rilascio, 25 scadenza |
+| Polizza (3) | 30 compagnia, 31 tipo di polizza, 32 numero di polizza, 33 contraente o assicurato, 34 scadenza o rinnovo, 35 numero per i sinistri |
+| Conto bancario (4) | 40 banca, 41 intestatario, 42 IBAN, 43 BIC/SWIFT |
+| Contatto di emergenza (5) | 50 relazione, 51 telefono, 52 email, 53 indirizzo |
+
+**Valori dei campi a scelta**, in ASCII; le etichette in italiano le mette l'interfaccia:
+
+- tipo di documento: `carta_identita`, `passaporto`, `patente`, `tessera_sanitaria`, `codice_fiscale`, `permesso_soggiorno`, `altro`;
+- tipo di polizza: `auto`, `casa`, `vita`, `salute`, `viaggio`, `altro`.
+
+**Una sola forma per ogni insieme di voci:**
+
+- zero voci sono zero byte; un'intestazione con V = 0 è `Corrupted`;
+- voci in ordine crescente di id, allegati di una voce in ordine crescente di id, senza ripetizioni;
+- un campo non compilato non c'è: un valore di lunghezza zero è `Corrupted`;
+- IBAN e BIC si salvano già normalizzati, senza spazi e in maiuscolo; in altra forma sono `Corrupted`.
+
+**Altri dettagli:**
+
+- **valori dall'interfaccia:** si salvano come arrivano, senza togliere spazi né cambiare maiuscole, salvo IBAN e BIC, che bp-core normalizza. Un valore vuoto vale "campo non compilato", anche in `entry_update`, dove toglie il campo;
+- **campi obbligatori:** devono contenere almeno un carattere che non sia uno spazio;
+- **caratteri di controllo:** quelli della categoria Unicode Cc, compresi tabulazione e `\r`; l'a capo `\n` è ammesso solo nelle note;
+- **date:** anno da 0001 a 9999, giorno esistente nel calendario gregoriano;
+- **limiti in byte:** in lettura un valore non supera 4 byte per carattere del suo limite, prima ancora di controllare i caratteri;
+- **allegati:** al massimo 1 000 per voce;
+- **errori di validazione:** bp-core restituisce tutti i campi non accettati insieme, uno per chiave, ciascuno con il suo problema: non previsto per il tipo, ripetuto, obbligatorio, troppo lungo, carattere non ammesso, data, IBAN, BIC o valore a scelta non validi. Se un campo non è accettato, la voce non cambia.
 
 ## 2. Confine tra Tauri e interfaccia
 
@@ -328,7 +365,7 @@ Controllate da bp-core (nuova funzione, §7) su `vault_create`, e in futuro sul 
 
 - **non tra le password più comuni:** bp-core contiene un elenco di **1 000 password comuni di almeno 12 caratteri**, come dati, senza dipendenze:
   - **fonte:** `Pwdb_top-1000000.txt` di SecLists ([danielmiessler/SecLists](https://github.com/danielmiessler/SecLists), commit `138fe7d`), che riprende i dati di [ignis-sec/Pwdb-Public](https://github.com/ignis-sec/Pwdb-Public): password ordinate per frequenza in raccolte di credenziali trapelate. Entrambi i progetti hanno licenza MIT, compatibile con la GPL-3.0; le due licenze e i passi dell'estrazione stanno accanto ai dati, in `crates/bp-core/data/`;
-  - **estrazione:** si scorre il file in ordine di frequenza; ogni riga si normalizza in NFC e si porta in minuscolo; si tengono le righe di almeno 12 caratteri fatte solo di caratteri ASCII stampabili, senza ripetizioni, fino a 1 000. Si arriva così alla posizione 75 259 del file;
+  - **estrazione:** si scorre il file in ordine di frequenza; ogni riga si normalizza in NFC e si porta in minuscolo; si tengono le righe di almeno 12 caratteri fatte solo di caratteri ASCII stampabili, senza ripetizioni, fino a 1 000. Si scartano i resti della raccolta che non sono password: la notazione `$hex[…]` di hashcat, i frammenti di indirizzi web (righe con `//`) e gli indirizzi email, che è meglio non ridistribuire. Sono 5 righe, e si arriva così alla riga 75 477 del file;
   - **confronto:** la password, normalizzata in NFC e portata in minuscolo, non deve comparire nell'elenco. Ricerca binaria su un elenco ordinato;
   - l'elenco è pubblico e non contiene nulla dell'utente; non sostituisce il controllo delle password trapelate della fase 2.
 
@@ -488,3 +525,4 @@ Aggiunte richieste con l'approvazione: protezione della finestra e strumenti per
 | --- | --- | --- |
 | 0 | 16/12/2026 | Proposta: modello dei dati, confine, blocco, appunti, regole sul JavaScript, schermate minime. |
 | 1 | 16/12/2026 | Approvata con modifiche: elenco di password comuni in bp-core, avviso di versione precedente subito, dipendenze approvate, `arboard` verificata; aggiunti protezione della finestra, strumenti per sviluppatori disattivati, appunti universali di Apple, soglia della sospensione, accessibilità. |
+| 2 | 16/12/2026 | Passo A: codici e dettagli del formato dei record (§1.6); filtri dell'elenco delle password comuni (§5.2). Nessun cambiamento alle decisioni. |
