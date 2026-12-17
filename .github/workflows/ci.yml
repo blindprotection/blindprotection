@@ -123,6 +123,14 @@ jobs:
         with:
           node-version: lts/*
           cache: npm
+      - name: Segreti solo nei campi e nella chiamata (design fase 1, §5.4)
+        run: |
+          # Niente log, niente archivi del webview, niente HTML scritto dal codice: i valori si
+          # mostrano sempre come testo.
+          vietati='console\.|localStorage|sessionStorage|indexedDB|dangerouslySetInnerHTML|innerHTML|outerHTML|insertAdjacentHTML|document\.write'
+          if grep -rnE "$vietati" ui/src; then
+            echo "Nell'interfaccia compare un uso vietato dal design (§5.1 e §5.4)"; exit 1
+          fi
       - run: npm ci
       - run: npm run build -w ui
       - name: Vulnerabilità npm
