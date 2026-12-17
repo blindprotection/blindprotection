@@ -357,13 +357,17 @@ Non contiene nulla del contenuto. Chi ha accesso al disco vede però dove sta la
     - **Il contrassegno prima del valore** (passo B): così non c'è un istante in cui il valore è negli appunti senza contrassegno, e un gestore che legge subito dopo il passo 1 non lo trova. Se una scrittura fallisce, gli appunti si svuotano.
     - **Nomi dei tipi:** si costruiscono con `NSString::from_str`. Le costanti di AppKit come `NSPasteboardTypeString` sono `extern static`, e leggerle richiederebbe `unsafe`.
     - **Prova** (16/12/2026): un programma con `#![forbid(unsafe_code)]` compila con `objc2-app-kit` 0.3.2 e `objc2-foundation` 0.3.2, senza feature predefinite e con le sole `NSPasteboard` e `NSString`. Su un pasteboard con nome unico, per non toccare gli appunti dell'utente, le due scritture riescono e i tre tipi sono presenti. Il `changeCount` cresce solo con la preparazione e con lo svuotamento, e `clearContents` toglie il valore.
-    - **Da provare nel passo B su dispositivi veri:** che un valore copiato non arrivi su un iPhone vicino con Handoff attivo.
+    - **Prova su dispositivi veri** (17/12/2026, macOS 27.2.1, build 26B131): fatta a mano con un Mac e un iPhone vicino dello stesso account. Sul Mac gira il test ignorato `prova_a_mano_appunti_universali` del guscio, che copia una frase di prova con lo stesso codice dell'app e dopo 30 secondi svuota gli appunti.
+      - **Controllo:** un testo copiato da Note arriva sull'iPhone, quindi Handoff è attivo e funziona.
+      - **Copia del guscio:** la frase si incolla sul Mac ma non compare sull'iPhone.
+      - **Dopo i 30 secondi:** il test segnala "Appunti svuotati", e incollando sul Mac non esce nulla.
   - **Windows, con `arboard` 3.7:** tutte e tre le esclusioni, cioè i formati `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0` e `CanUploadToCloudClipboard = 0`, cioè niente monitoraggio, niente cronologia (Win+V) e niente appunti nel cloud;
   - **Linux, con `arboard` 3.7:** il suggerimento `x-kde-passwordManagerHint = secret` su ogni copia, rispettato da KDE; altri gestori di appunti possono ignorarlo.
     - **Wayland senza la feature `wayland-data-control`:** `arboard` usa sempre il protocollo X11. In una sessione Wayland funziona attraverso XWayland, e il compositore passa il contenuto alle app Wayland. Se il suggerimento attraversi questo passaggio fino a un gestore di appunti Wayland non è verificato. Senza XWayland la copia non è disponibile, e l'interfaccia lo dice.
     - **Dopo l'uscita dall'app:** il contenuto lo serve il processo dell'app. Con il suggerimento attivo, quando l'app rilascia gli appunti `arboard` non lo passa al gestore degli appunti, e il contenuto sparisce. Resta solo se un gestore lo ha già salvato ignorando il suggerimento.
 - **Appunti universali di Apple.** Con Handoff attivo, macOS copia gli appunti anche sugli altri dispositivi Apple dello stesso account iCloud vicini. Lo evita l'opzione `NSPasteboardContentsCurrentHostOnly` ("solo questo dispositivo"), che `arboard` non offre e il codice per macOS qui sopra usa a ogni copia.
-  - Se la prova sui dispositivi del passo B mostrasse che non basta, si torna all'avviso: alla prima copia l'app spiega che con Handoff attivo il valore può arrivare sugli altri dispositivi Apple, e come disattivarlo (Impostazioni di Sistema → Generali → AirDrop e Handoff). Il limite tornerebbe allora nel §10.
+  - La prova del passo B, qui sopra, mostra che sulla versione provata basta, quindi l'avviso non serve.
+  - Se un'altra versione di macOS si comportasse diversamente, si torna all'avviso: alla prima copia l'app spiega che con Handoff attivo il valore può arrivare sugli altri dispositivi Apple, e come disattivarlo (Impostazioni di Sistema → Generali → AirDrop e Handoff). Il limite tornerebbe allora nel §10.
 - **Thread:** su macOS le chiamate agli appunti si fanno sul thread principale, con `run_on_main_thread` di Tauri, come fa AppKit per l'interfaccia.
 - **Nell'interfaccia:** un messaggio "Copiato, si cancella tra 30 secondi" con un conto alla rovescia.
 
@@ -532,9 +536,13 @@ Si aggiungono a quelli del design v1, §12:
 - **Valori nell'interfaccia:** i valori scritti nei moduli e quelli mostrati con Mostra esistono in JavaScript e nel passaggio a Tauri, dove non si possono azzerare. Le regole del §5 ne riducono numero e durata, ma non li eliminano.
 - **Righe dell'elenco e campi aperti:** restano nella memoria del webview finché il garbage collector non li libera, anche dopo il blocco.
 - **Appunti:** finestra di 30 secondi, e possibile sincronizzazione o cronologia del sistema (§4). In particolare:
-  - **appunti universali di Apple:** evitati con `NSPasteboardContentsCurrentHostOnly` (§4). Il comportamento si prova nel passo B su dispositivi veri; se non bastasse, il limite torna qui con l'avviso del §4;
+  - **appunti universali di Apple:** evitati con `NSPasteboardContentsCurrentHostOnly` (§4). Nella prova a mano del 17/12/2026, su macOS 27.2.1, la frase copiata dal guscio non è arrivata sull'iPhone, mentre una copia di controllo da Note sì. La prova vale per quella versione e per una sola coppia di dispositivi; se su un'altra versione non bastasse, il limite torna qui con l'avviso del §4;
   - **Linux:** il contrassegno "riservato" lo rispetta solo KDE.
 - **Catture dello schermo:** la protezione della finestra non ha effetto su Linux e non è garantita sulle versioni recenti di macOS (§2.8). Chi controlla il dispositivo può comunque fotografare lo schermo con un altro apparecchio.
+  - **Prova a mano su macOS 27.2.1** (17/12/2026, build 26B131):
+    - screenshot della finestra con Cmd+Shift+4: l'app non compare;
+    - registrazione dello schermo con Cmd+Shift+5: **non verificata**.
+  - Le condivisioni dello schermo e i programmi di cattura di altri produttori non sono stati provati.
 - **Blocco:** non scatta quando si blocca lo schermo del sistema senza sospensione, finché non c'è un'integrazione per piattaforma. Resta il timer di inattività.
 - **Configurazione in chiaro:** il file rivela dove sta la cassaforte e quante volte è stata salvata.
 - **Avviso di versione precedente:** funziona solo sul dispositivo che ricorda la generazione, e solo finché la configurazione dell'app non viene cancellata (§3.5). Chi può scrivere sul disco può anche modificare la configurazione.
