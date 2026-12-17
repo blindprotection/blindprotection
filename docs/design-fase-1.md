@@ -323,7 +323,7 @@ Le richieste automatiche dell'interfaccia non contano: se l'interfaccia si blocc
 
 ### 3.4 Configurazione dell'app
 
-È un piccolo file nella cartella di configurazione dell'app, fuori dalla cassaforte e non cifrato. Contiene:
+È un piccolo file nella cartella di configurazione dell'app, fuori dalla cassaforte e non cifrato. La cartella prende il nome dall'identificativo dell'app, `io.github.blindprotection` (revisione 5): su macOS è `~/Library/Application Support/io.github.blindprotection`. Contiene:
 
 - il percorso dell'ultima cassaforte;
 - il tempo di blocco;
@@ -587,6 +587,7 @@ Revisione 5 (17 dicembre 2026), proposta nel passo C e approvata:
 13. **Interfaccia.**
     - **"Apri una cassaforte esistente"** anche nella schermata di creazione (§6.1).
     - **Controllo nella CI:** vietati anche `innerHTML`, `outerHTML`, `insertAdjacentHTML` e `document.write` (§5.4).
+    - **Identificativo dell'app:** `io.github.blindprotection` al posto di `org.blindprotection.desktop` (§3.4). È `blindprotection.github.io`, il dominio dell'account del progetto, scritto al contrario, e vale anche per le future app per Android e iPhone. Senza `.app` in fondo: Tauri lo sconsiglia, perché su macOS la cartella della configurazione avrebbe l'estensione delle applicazioni e il Finder la mostrerebbe come un'app.
 
 ---
 
@@ -599,4 +600,4 @@ Revisione 5 (17 dicembre 2026), proposta nel passo C e approvata:
 | 2 | 16/12/2026 | Passo A: codici e dettagli del formato dei record (§1.6), con la NFC sui campi elenco e dettaglio e i campi segreti esattamente come scritti; filtri dell'elenco delle password comuni (§5.2). Nessun cambiamento alle decisioni. |
 | 3 | 16/12/2026 | Lettura dei record severa sulla struttura e tollerante sul contenuto: i valori fuori regola si caricano così come sono e la voce è da verificare; le regole del contenuto valgono in aggiunta e, per i campi indicati, in modifica (§1.4, §1.6); avvisi nell'interfaccia (§2.3, §6.3). Approvata con le tre scelte del §11, decisione 11. |
 | 4 | 16/12/2026 | Passo B: comando `vault_choose_location`, contrassegno "riservato" prima del valore su macOS, `arboard` solo per Windows e Linux, ripetizione al blocco di un salvataggio non confermato, limite delle cassaforti ricordate. Approvata (§11, decisione 12). |
-| 5 | 17/12/2026 | Passo C: "Apri una cassaforte esistente" nella schermata di creazione (§6.1), più usi vietati nel controllo della CI (§5.4). Approvata (§11, decisione 13). |
+| 5 | 17/12/2026 | Passo C: "Apri una cassaforte esistente" nella schermata di creazione (§6.1), più usi vietati nel controllo della CI (§5.4), identificativo dell'app `io.github.blindprotection` (§3.4). Approvata (§11, decisione 13). |
