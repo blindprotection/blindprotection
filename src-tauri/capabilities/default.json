@@ -1,7 +1,26 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permessi minimi della finestra principale.",
+  "description": "Permessi della finestra principale: i comandi del guscio, ricevere eventi e chiudere la finestra (design fase 1, §2.6). Niente file system, shell, rete o appunti dal JavaScript.",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-close",
+    "allow-app-status",
+    "allow-vault-choose-location",
+    "allow-vault-create",
+    "allow-vault-open-other",
+    "allow-vault-unlock",
+    "allow-vault-accept-older",
+    "allow-vault-lock",
+    "allow-entry-list",
+    "allow-entry-get",
+    "allow-entry-add",
+    "allow-entry-update",
+    "allow-entry-delete",
+    "allow-field-reveal",
+    "allow-field-copy",
+    "allow-activity"
+  ]
 }

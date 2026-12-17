@@ -14,10 +14,26 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+# Dipendenze approvate nel design della fase 1, §9.
 [dependencies]
+bp-core = { path = "../crates/bp-core" }
 tauri = { version = "2", features = [] }
+# Finestre di sistema per scegliere la cassaforte, usate solo dal Rust: nessun permesso al
+# JavaScript.
+tauri-plugin-dialog = "2.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zeroize = "1.9"
 
-[lints.clippy]
-unwrap_used = "deny"
-expect_used = "deny"
-dbg_macro = "deny"
+# Appunti di macOS con "solo questo dispositivo" e "riservato" (design §4), senza `unsafe`.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSPasteboard"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSString"] }
+
+# Appunti di Windows e Linux con le esclusioni del design §4. Senza feature predefinite
+# (niente immagini) e senza Wayland.
+[target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
+arboard = { version = "3.7", default-features = false }
+
+[lints]
+workspace = true

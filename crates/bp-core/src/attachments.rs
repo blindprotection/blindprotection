@@ -203,12 +203,16 @@ fn ensure_dir(vault_dir: &Path) -> Result<(), VaultError> {
     if dir_exists(vault_dir)? {
         return Ok(());
     }
-    let mut builder = fs::DirBuilder::new();
+    // Su Unix con i permessi 0700; su Windows il costruttore non cambia, quindi senza `mut`.
     #[cfg(unix)]
-    {
+    let builder = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut builder = fs::DirBuilder::new();
         builder.mode(0o700);
-    }
+        builder
+    };
+    #[cfg(not(unix))]
+    let builder = fs::DirBuilder::new();
     builder.create(dir_of(vault_dir))?;
     Ok(())
 }

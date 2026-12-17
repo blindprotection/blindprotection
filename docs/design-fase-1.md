@@ -1,6 +1,6 @@
 # Design: fase 1, la cassaforte nell'app
 
-Stato: **APPROVATO** con modifiche (revisione 1, 16 dicembre 2026). `arboard` è approvata per Windows e Linux; su macOS gli appunti si scrivono con `objc2-app-kit` e `objc2-foundation`, approvate anche loro (§4, §9). I dettagli del formato dei record sono fissati nel passo A (revisioni 2 e 3, §1.6). Le decisioni sono nel §11, la storia delle revisioni nell'appendice A.
+Stato: **APPROVATO** con modifiche (revisione 1, 16 dicembre 2026). `arboard` è approvata per Windows e Linux; su macOS gli appunti si scrivono con `objc2-app-kit` e `objc2-foundation`, approvate anche loro (§4, §9). I dettagli del formato dei record sono fissati nel passo A (revisioni 2 e 3, §1.6). La revisione 4, proposta nel passo B, è approvata (§11, decisione 12). Le decisioni sono nel §11, la storia delle revisioni nell'appendice A.
 
 Si appoggia al formato `.bpvault` v1 e all'API di bp-core ([design-bpvault-v1.md](design-bpvault-v1.md)), che non cambiano. Il formato v1 lascia "opachi" i record dentro il file `vault`: questo documento ne definisce il contenuto (§1.4). A bp-core servono tre piccole aggiunte (§7). Le decisioni prese sono raccolte nel §11.
 
@@ -220,15 +220,16 @@ Sessione = { cassaforte: UnlockedVault, voci: Entries, nome: String,
 | Comando | Riceve | Restituisce | Note |
 | --- | --- | --- | --- |
 | `app_status` | — | stato (nessuna cassaforte nota / bloccata / aperta), nome della cassaforte nota | all'avvio |
-| `vault_create` | password, conferma | nome, esito del salvataggio | la cartella si sceglie con la finestra di sistema aperta dal Rust (§2.5); controlla le regole sulla password (§5.2) |
-| `vault_open_other` | — | nome | finestra di sistema per scegliere una cassaforte esistente; non la apre, la ricorda |
+| `vault_choose_location` | — | nome, oppure niente se l'utente annulla | "Scegli dove salvarla" (§6.1; revisione 4). Apre dal Rust la finestra di sistema (§2.5) e ricorda il luogo; la cartella prende l'estensione `.bpvault` se manca |
+| `vault_create` | password, conferma | nome, esito del salvataggio | crea la cassaforte nel luogo scelto con `vault_choose_location`; controlla che le due password coincidano e le regole sulla password (§5.2) |
+| `vault_open_other` | — | nome, oppure niente se l'utente annulla | finestra di sistema per scegliere una cassaforte esistente; non la apre, la ricorda |
 | `vault_unlock` | password | elenco delle voci (classe E), avvisi | errore uguale per password sbagliata e file manomesso (design v1); tra gli avvisi quello di versione precedente (§3.5) e quante voci sono da verificare (§1.6) |
 | `vault_accept_older` | — | — | l'utente conferma di aver rimesso lui una copia più vecchia: l'app accetta la generazione attuale (§3.5) |
 | `vault_lock` | — | — | blocco manuale (§3) |
 | `entry_list` | — | elenco delle voci (classe E) | dopo ogni modifica; ogni riga dice anche se la voce è da verificare (§1.6) |
 | `entry_get` | id | campi D; per i campi S solo "compilato sì/no"; i problemi della voce da verificare | per ogni campo segnalato solo chiave e problema, mai il valore, anche per i campi S |
-| `entry_add` | tipo, titolo, campi, note | riga dell'elenco della nuova voce, esito del salvataggio | controlli in bp-core; salva subito |
-| `entry_update` | id, campi cambiati | come `entry_add` | un campo S lasciato vuoto resta com'è; per svuotarlo serve una richiesta esplicita |
+| `entry_add` | tipo, campi (titolo e note sono campi anche loro) | riga dell'elenco della nuova voce, esito del salvataggio | controlli in bp-core; salva subito |
+| `entry_update` | id, campi cambiati, campi da svuotare | come `entry_add` | un campo S lasciato vuoto resta com'è; per svuotarlo va indicato tra i campi da svuotare |
 | `entry_delete` | id | esito del salvataggio | conferma nell'interfaccia prima della chiamata |
 | `field_reveal` | id, campo | il valore di **un** campo S | conta come attività; il valore torna nascosto dopo 20 s (§5.3) |
 | `field_copy` | id, campo | — | copia nel Rust: il valore non attraversa il confine (§4) |
@@ -238,7 +239,7 @@ Ogni comando sulla cassaforte, se non c'è una sessione aperta, restituisce l'er
 
 ### 2.4 Eventi dal Rust all'interfaccia
 
-- `vault-locked`, con il motivo: manuale, inattività, risveglio del sistema, chiusura della finestra o errore.
+- `vault-locked`, con il motivo (manuale, inattività, risveglio del sistema, chiusura della finestra o errore) e l'esito del salvataggio fatto al blocco (§3.3): nessuno, riuscito, oppure fallito con il codice.
 - `save-warning`: un salvataggio è riuscito ma non è stato confermato su disco (`SavedNotSynced`); l'interfaccia mostra un avviso che resta finché un salvataggio successivo non viene confermato.
 
 ### 2.5 Che cosa attraversa il confine
@@ -315,7 +316,7 @@ Le richieste automatiche dell'interfaccia non contano: se l'interfaccia si blocc
 ### 3.3 Che cosa fa il blocco
 
 1. Se il contenuto degli appunti è ancora quello copiato dalla cassaforte, li svuota (§4).
-2. Se c'è una modifica non salvata (perché il salvataggio precedente è fallito), prova a salvarla una volta. Poi blocca comunque, e l'esito compare nella schermata di sblocco.
+2. Se c'è una modifica non salvata (perché il salvataggio precedente è fallito), prova a salvarla una volta. Se invece l'ultimo salvataggio non era confermato su disco, lo ripete una volta. Poi blocca comunque, e l'esito compare nella schermata di sblocco.
 3. Chiude la cassaforte: `UnlockedVault::lock()` azzera chiavi e record e rilascia `.lock`. Le voci decifrate del guscio, in tipi `Zeroizing`, vengono azzerate.
 4. Invia `vault-locked` con il motivo.
 5. L'interfaccia cancella i valori mostrati e svuota i moduli. Poi smonta le schermate dell'elenco e mostra lo sblocco.
@@ -326,7 +327,7 @@ Le richieste automatiche dell'interfaccia non contano: se l'interfaccia si blocc
 
 - il percorso dell'ultima cassaforte;
 - il tempo di blocco;
-- l'ultima generazione vista per ogni `vault_id`, per l'avviso del §3.5.
+- l'ultima generazione vista per ogni `vault_id`, per l'avviso del §3.5. Si ricordano al massimo 1 000 cassaforti; oltre, si dimentica quella con la generazione più bassa.
 
 Non contiene nulla del contenuto. Chi ha accesso al disco vede però dove sta la cassaforte e quante volte è stata salvata, ed è da dire tra i limiti (§10). Si scrive in modo atomico (file temporaneo e `rename`); se non si riesce a scriverlo, la cassaforte funziona lo stesso e l'interfaccia lo segnala.
 
@@ -351,17 +352,22 @@ Non contiene nulla del contenuto. Chi ha accesso al disco vede però dove sta la
   - **macOS, senza `arboard`:** il guscio scrive gli appunti con `objc2-app-kit` 0.3, già nell'albero delle dipendenze. Le funzioni che servono sono tutte sicure, senza `unsafe`: `NSPasteboard::generalPasteboard`, `prepareForNewContentsWithOptions`, `setString_forType`, `changeCount` e `clearContents`.
     - I passi sono tre:
       1. `prepareForNewContentsWithOptions(CurrentHostOnly)`: gli appunti si svuotano e il contenuto che segue resta su questo Mac;
-      2. `setString_forType` scrive il valore come `public.utf8-plain-text`;
-      3. `setString_forType` scrive una stringa vuota come `org.nspasteboard.ConcealedType`, la convenzione rispettata dai gestori di appunti di terze parti.
+      2. `setString_forType` scrive una stringa vuota come `org.nspasteboard.ConcealedType`, la convenzione rispettata dai gestori di appunti di terze parti;
+      3. `setString_forType` scrive il valore come `public.utf8-plain-text`.
+    - **Il contrassegno prima del valore** (passo B): così non c'è un istante in cui il valore è negli appunti senza contrassegno, e un gestore che legge subito dopo il passo 1 non lo trova. Se una scrittura fallisce, gli appunti si svuotano.
     - **Nomi dei tipi:** si costruiscono con `NSString::from_str`. Le costanti di AppKit come `NSPasteboardTypeString` sono `extern static`, e leggerle richiederebbe `unsafe`.
     - **Prova** (16/12/2026): un programma con `#![forbid(unsafe_code)]` compila con `objc2-app-kit` 0.3.2 e `objc2-foundation` 0.3.2, senza feature predefinite e con le sole `NSPasteboard` e `NSString`. Su un pasteboard con nome unico, per non toccare gli appunti dell'utente, le due scritture riescono e i tre tipi sono presenti. Il `changeCount` cresce solo con la preparazione e con lo svuotamento, e `clearContents` toglie il valore.
-    - **Da provare nel passo B su dispositivi veri:** che un valore copiato non arrivi su un iPhone vicino con Handoff attivo.
+    - **Prova su dispositivi veri** (17/12/2026, macOS 27.2.1, build 26B131): fatta a mano con un Mac e un iPhone vicino dello stesso account. Sul Mac gira il test ignorato `prova_a_mano_appunti_universali` del guscio, che copia una frase di prova con lo stesso codice dell'app e dopo 30 secondi svuota gli appunti.
+      - **Controllo:** un testo copiato da Note arriva sull'iPhone, quindi Handoff è attivo e funziona.
+      - **Copia del guscio:** la frase si incolla sul Mac ma non compare sull'iPhone.
+      - **Dopo i 30 secondi:** il test segnala "Appunti svuotati", e incollando sul Mac non esce nulla.
   - **Windows, con `arboard` 3.7:** tutte e tre le esclusioni, cioè i formati `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0` e `CanUploadToCloudClipboard = 0`, cioè niente monitoraggio, niente cronologia (Win+V) e niente appunti nel cloud;
   - **Linux, con `arboard` 3.7:** il suggerimento `x-kde-passwordManagerHint = secret` su ogni copia, rispettato da KDE; altri gestori di appunti possono ignorarlo.
     - **Wayland senza la feature `wayland-data-control`:** `arboard` usa sempre il protocollo X11. In una sessione Wayland funziona attraverso XWayland, e il compositore passa il contenuto alle app Wayland. Se il suggerimento attraversi questo passaggio fino a un gestore di appunti Wayland non è verificato. Senza XWayland la copia non è disponibile, e l'interfaccia lo dice.
     - **Dopo l'uscita dall'app:** il contenuto lo serve il processo dell'app. Con il suggerimento attivo, quando l'app rilascia gli appunti `arboard` non lo passa al gestore degli appunti, e il contenuto sparisce. Resta solo se un gestore lo ha già salvato ignorando il suggerimento.
 - **Appunti universali di Apple.** Con Handoff attivo, macOS copia gli appunti anche sugli altri dispositivi Apple dello stesso account iCloud vicini. Lo evita l'opzione `NSPasteboardContentsCurrentHostOnly` ("solo questo dispositivo"), che `arboard` non offre e il codice per macOS qui sopra usa a ogni copia.
-  - Se la prova sui dispositivi del passo B mostrasse che non basta, si torna all'avviso: alla prima copia l'app spiega che con Handoff attivo il valore può arrivare sugli altri dispositivi Apple, e come disattivarlo (Impostazioni di Sistema → Generali → AirDrop e Handoff). Il limite tornerebbe allora nel §10.
+  - La prova del passo B, qui sopra, mostra che sulla versione provata basta, quindi l'avviso non serve.
+  - Se un'altra versione di macOS si comportasse diversamente, si torna all'avviso: alla prima copia l'app spiega che con Handoff attivo il valore può arrivare sugli altri dispositivi Apple, e come disattivarlo (Impostazioni di Sistema → Generali → AirDrop e Handoff). Il limite tornerebbe allora nel §10.
 - **Thread:** su macOS le chiamate agli appunti si fanno sul thread principale, con `run_on_main_thread` di Tauri, come fa AppKit per l'interfaccia.
 - **Nell'interfaccia:** un messaggio "Copiato, si cancella tra 30 secondi" con un conto alla rovescia.
 
@@ -516,7 +522,7 @@ Nessuna per bp-core. Per il guscio e l'interfaccia, tutte approvate:
 | `serde` (con `derive`) e `serde_json` | src-tauri | tipi dei comandi e file di configurazione | già nell'albero tramite `tauri`; diventerebbero dirette |
 | `zeroize` | src-tauri | voci decifrate e copia degli appunti | già usata da bp-core |
 | `tauri-plugin-dialog` | src-tauri | finestre di sistema per scegliere la cartella | plugin ufficiale di Tauri; si usa solo dal Rust, senza permessi per il JavaScript |
-| `arboard` 3.7 | src-tauri, solo Windows e Linux | scrivere e svuotare gli appunti dal Rust | **approvata** (16/12/2026), con tutte le esclusioni del §4. MIT OR Apache-2.0; la usa anche il plugin ufficiale degli appunti. Senza feature predefinite e senza Wayland, come dipendenza `cfg(not(target_os = "macos"))`. Approvate anche le crate collegate: su Windows `clipboard-win` ed `error-code`; su Linux `x11rb`, `x11rb-protocol`, `gethostname`, `rustix` e `linux-raw-sys`. L'elenco si conferma con `cargo tree` quando si aggiunge, nel passo B |
+| `arboard` 3.7 | src-tauri, solo Windows e Linux | scrivere e svuotare gli appunti dal Rust | **approvata** (16/12/2026), con tutte le esclusioni del §4. MIT OR Apache-2.0; la usa anche il plugin ufficiale degli appunti. Senza feature predefinite e senza Wayland, come dipendenza `cfg(any(target_os = "windows", target_os = "linux"))` (passo B: così non entra nelle build per altri sistemi). Approvate anche le crate collegate: su Windows `clipboard-win` ed `error-code`; su Linux `x11rb`, `x11rb-protocol`, `gethostname`, `rustix` e `linux-raw-sys`. Confermate con `cargo tree` nel passo B. `errno` compare nel `Cargo.lock` perché `rustix` la usa su altre piattaforme, ma non si compila su nessuno dei sistemi dell'app (macOS, Windows e Linux, x86_64 e aarch64) |
 | `objc2-app-kit` 0.3.2 | src-tauri, solo macOS | appunti con "solo questo dispositivo" e "riservato" (§4) | **approvata** (16/12/2026) come dipendenza diretta `cfg(target_os = "macos")`, senza feature predefinite e con la sola feature `NSPasteboard`, l'unica che serve agli appunti. Si usa senza `unsafe`, come conferma la prova del §4. Zlib OR Apache-2.0 OR MIT; già nel `Cargo.lock` tramite Tauri, nessuna crate nuova |
 | `objc2-foundation` 0.3.2 | src-tauri, solo macOS | `NSString` per i valori e i nomi dei tipi | **approvata** (16/12/2026) come dipendenza diretta `cfg(target_os = "macos")`, senza feature predefinite e con la sola feature `NSString`. MIT, dello stesso progetto di `objc2-app-kit`; già nel `Cargo.lock` tramite Tauri, nessuna crate nuova |
 | `@tauri-apps/api` | ui | `invoke` e ricezione degli eventi | pacchetto ufficiale; senza, servirebbe un'API interna non documentata |
@@ -530,9 +536,13 @@ Si aggiungono a quelli del design v1, §12:
 - **Valori nell'interfaccia:** i valori scritti nei moduli e quelli mostrati con Mostra esistono in JavaScript e nel passaggio a Tauri, dove non si possono azzerare. Le regole del §5 ne riducono numero e durata, ma non li eliminano.
 - **Righe dell'elenco e campi aperti:** restano nella memoria del webview finché il garbage collector non li libera, anche dopo il blocco.
 - **Appunti:** finestra di 30 secondi, e possibile sincronizzazione o cronologia del sistema (§4). In particolare:
-  - **appunti universali di Apple:** evitati con `NSPasteboardContentsCurrentHostOnly` (§4). Il comportamento si prova nel passo B su dispositivi veri; se non bastasse, il limite torna qui con l'avviso del §4;
+  - **appunti universali di Apple:** evitati con `NSPasteboardContentsCurrentHostOnly` (§4). Nella prova a mano del 17/12/2026, su macOS 27.2.1, la frase copiata dal guscio non è arrivata sull'iPhone, mentre una copia di controllo da Note sì. La prova vale per quella versione e per una sola coppia di dispositivi; se su un'altra versione non bastasse, il limite torna qui con l'avviso del §4;
   - **Linux:** il contrassegno "riservato" lo rispetta solo KDE.
 - **Catture dello schermo:** la protezione della finestra non ha effetto su Linux e non è garantita sulle versioni recenti di macOS (§2.8). Chi controlla il dispositivo può comunque fotografare lo schermo con un altro apparecchio.
+  - **Prova a mano su macOS 27.2.1** (17/12/2026, build 26B131):
+    - screenshot della finestra con Cmd+Shift+4: l'app non compare;
+    - registrazione dello schermo con Cmd+Shift+5: **non verificata**.
+  - Le condivisioni dello schermo e i programmi di cattura di altri produttori non sono stati provati.
 - **Blocco:** non scatta quando si blocca lo schermo del sistema senza sospensione, finché non c'è un'integrazione per piattaforma. Resta il timer di inattività.
 - **Configurazione in chiaro:** il file rivela dove sta la cassaforte e quante volte è stata salvata.
 - **Avviso di versione precedente:** funziona solo sul dispositivo che ricorda la generazione, e solo finché la configurazione dell'app non viene cancellata (§3.5). Chi può scrivere sul disco può anche modificare la configurazione.
@@ -562,6 +572,15 @@ Revisione 3 (16 dicembre 2026), approvata con le tre scelte proposte:
     - **Un campo obbligatorio mancante** è una regola del contenuto: la voce si carica ed è da verificare.
     - **I limiti di numero,** 10 000 voci e 1 000 allegati per voce, restano errori di struttura. Le lunghezze dei valori non hanno limiti in lettura oltre i byte presenti.
 
+Revisione 4 (16 dicembre 2026), proposta nel passo B e approvata:
+
+12. **Guscio Tauri.**
+    - **Nuovo comando `vault_choose_location`** (§2.3). Il §6.1 ha un pulsante "Scegli dove salvarla" separato dalla password, che la tabella dei comandi non prevedeva. Con un comando a parte la password non resta nel guscio mentre la finestra di sistema è aperta.
+    - **Appunti di macOS:** il contrassegno "riservato" si scrive prima del valore (§4).
+    - **`arboard`** come dipendenza solo di Windows e Linux, invece di "tutto tranne macOS" (§9).
+    - **Al blocco** si ripete anche un salvataggio non confermato (§3.3); `vault-locked` porta l'esito (§2.4).
+    - **Configurazione:** al massimo 1 000 cassaforti ricordate (§3.4).
+
 ---
 
 ## Appendice A. Storia delle revisioni
@@ -572,3 +591,4 @@ Revisione 3 (16 dicembre 2026), approvata con le tre scelte proposte:
 | 1 | 16/12/2026 | Approvata con modifiche: elenco di password comuni in bp-core, avviso di versione precedente subito, dipendenze approvate, `arboard` solo per Windows e Linux, appunti di macOS con `objc2-app-kit` e "solo questo dispositivo"; aggiunti protezione della finestra, strumenti per sviluppatori disattivati, appunti universali di Apple, soglia della sospensione, accessibilità. |
 | 2 | 16/12/2026 | Passo A: codici e dettagli del formato dei record (§1.6), con la NFC sui campi elenco e dettaglio e i campi segreti esattamente come scritti; filtri dell'elenco delle password comuni (§5.2). Nessun cambiamento alle decisioni. |
 | 3 | 16/12/2026 | Lettura dei record severa sulla struttura e tollerante sul contenuto: i valori fuori regola si caricano così come sono e la voce è da verificare; le regole del contenuto valgono in aggiunta e, per i campi indicati, in modifica (§1.4, §1.6); avvisi nell'interfaccia (§2.3, §6.3). Approvata con le tre scelte del §11, decisione 11. |
+| 4 | 16/12/2026 | Passo B: comando `vault_choose_location`, contrassegno "riservato" prima del valore su macOS, `arboard` solo per Windows e Linux, ripetizione al blocco di un salvataggio non confermato, limite delle cassaforti ricordate. Approvata (§11, decisione 12). |
