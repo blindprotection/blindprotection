@@ -1,6 +1,6 @@
 # Design: fase 1, la cassaforte nell'app
 
-Stato: **APPROVATO** con modifiche (revisione 1, 16 dicembre 2026). `arboard` è approvata per Windows e Linux; su macOS gli appunti si scrivono con `objc2-app-kit` e `objc2-foundation`, approvate anche loro (§4, §9). I dettagli del formato dei record sono fissati nel passo A (revisioni 2 e 3, §1.6). La revisione 4, proposta nel passo B, è approvata (§11, decisione 12). Le decisioni sono nel §11, la storia delle revisioni nell'appendice A.
+Stato: **APPROVATO** con modifiche (revisione 1, 16 dicembre 2026). `arboard` è approvata per Windows e Linux; su macOS gli appunti si scrivono con `objc2-app-kit` e `objc2-foundation`, approvate anche loro (§4, §9). I dettagli del formato dei record sono fissati nel passo A (revisioni 2 e 3, §1.6). La revisione 4, proposta nel passo B, è approvata (§11, decisione 12), come la revisione 5 del passo C (decisione 13). Le decisioni sono nel §11, la storia delle revisioni nell'appendice A.
 
 Si appoggia al formato `.bpvault` v1 e all'API di bp-core ([design-bpvault-v1.md](design-bpvault-v1.md)), che non cambiano. Il formato v1 lascia "opachi" i record dentro il file `vault`: questo documento ne definisce il contenuto (§1.4). A bp-core servono tre piccole aggiunte (§7). Le decisioni prese sono raccolte nel §11.
 
@@ -323,7 +323,7 @@ Le richieste automatiche dell'interfaccia non contano: se l'interfaccia si blocc
 
 ### 3.4 Configurazione dell'app
 
-È un piccolo file nella cartella di configurazione dell'app, fuori dalla cassaforte e non cifrato. Contiene:
+È un piccolo file nella cartella di configurazione dell'app, fuori dalla cassaforte e non cifrato. La cartella prende il nome dall'identificativo dell'app, `io.github.blindprotection` (revisione 5): su macOS è `~/Library/Application Support/io.github.blindprotection`. Contiene:
 
 - il percorso dell'ultima cassaforte;
 - il tempo di blocco;
@@ -413,7 +413,7 @@ Controllate da bp-core (nuova funzione, §7) su `vault_create`, e in futuro sul 
 ### 5.4 Come si verifica
 
 - **Componenti:** due soli componenti gestiscono i segreti, `CampoSegreto` per l'input e `ValoreSegreto` per Mostra. Le regole stanno lì.
-- **Controllo nella CI:** una ricerca, senza nuove dipendenze, fallisce se in `ui/src` compaiono `console.`, `localStorage`, `sessionStorage`, `indexedDB` o `dangerouslySetInnerHTML`.
+- **Controllo nella CI:** una ricerca, senza nuove dipendenze, fallisce se in `ui/src` compaiono `console.`, `localStorage`, `sessionStorage`, `indexedDB` o `dangerouslySetInnerHTML`. Dal passo C vieta anche `innerHTML`, `outerHTML`, `insertAdjacentHTML` e `document.write`, perché i valori si mostrano sempre come testo (§1.6).
 
 ## 6. Schermate minime
 
@@ -435,6 +435,7 @@ avvio ─► nessuna cassaforte nota ─► Crea cassaforte ──────�
   - con `SavedNotSynced`, un avviso;
   - con un errore, il messaggio in italiano e i campi password vuoti;
   - con `AlreadyExists`, la proposta di scegliere un altro nome.
+- **"Apri una cassaforte esistente"** (passo C): un link sotto il modulo, con `vault_open_other`. Serve a chi ha già una cassaforte ma su questo dispositivo non ne è nota nessuna, per esempio dopo aver cancellato la configurazione dell'app. La cassaforte scelta si apre poi dalla schermata di sblocco.
 
 ### 6.2 Sblocca
 
@@ -581,6 +582,13 @@ Revisione 4 (16 dicembre 2026), proposta nel passo B e approvata:
     - **Al blocco** si ripete anche un salvataggio non confermato (§3.3); `vault-locked` porta l'esito (§2.4).
     - **Configurazione:** al massimo 1 000 cassaforti ricordate (§3.4).
 
+Revisione 5 (17 dicembre 2026), proposta nel passo C e approvata:
+
+13. **Interfaccia.**
+    - **"Apri una cassaforte esistente"** anche nella schermata di creazione (§6.1).
+    - **Controllo nella CI:** vietati anche `innerHTML`, `outerHTML`, `insertAdjacentHTML` e `document.write` (§5.4).
+    - **Identificativo dell'app:** `io.github.blindprotection` al posto di `org.blindprotection.desktop` (§3.4). È `blindprotection.github.io`, il dominio dell'account del progetto, scritto al contrario, e vale anche per le future app per Android e iPhone. Senza `.app` in fondo: Tauri lo sconsiglia, perché su macOS la cartella della configurazione avrebbe l'estensione delle applicazioni e il Finder la mostrerebbe come un'app.
+
 ---
 
 ## Appendice A. Storia delle revisioni
@@ -592,3 +600,4 @@ Revisione 4 (16 dicembre 2026), proposta nel passo B e approvata:
 | 2 | 16/12/2026 | Passo A: codici e dettagli del formato dei record (§1.6), con la NFC sui campi elenco e dettaglio e i campi segreti esattamente come scritti; filtri dell'elenco delle password comuni (§5.2). Nessun cambiamento alle decisioni. |
 | 3 | 16/12/2026 | Lettura dei record severa sulla struttura e tollerante sul contenuto: i valori fuori regola si caricano così come sono e la voce è da verificare; le regole del contenuto valgono in aggiunta e, per i campi indicati, in modifica (§1.4, §1.6); avvisi nell'interfaccia (§2.3, §6.3). Approvata con le tre scelte del §11, decisione 11. |
 | 4 | 16/12/2026 | Passo B: comando `vault_choose_location`, contrassegno "riservato" prima del valore su macOS, `arboard` solo per Windows e Linux, ripetizione al blocco di un salvataggio non confermato, limite delle cassaforti ricordate. Approvata (§11, decisione 12). |
+| 5 | 17/12/2026 | Passo C: "Apri una cassaforte esistente" nella schermata di creazione (§6.1), più usi vietati nel controllo della CI (§5.4), identificativo dell'app `io.github.blindprotection` (§3.4). Approvata (§11, decisione 13). |

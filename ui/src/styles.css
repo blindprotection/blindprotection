@@ -1,19 +1,638 @@
+/*
+ * Stile dell'interfaccia (design fase 1, §6.5).
+ *
+ * Contrasto, livello WCAG 2.1 AA: almeno 4,5:1 per il testo, 3:1 per il testo grande, i bordi
+ * dei componenti e l'indicatore del fuoco. Accanto a ogni colore c'è il rapporto, calcolato
+ * con la formula della luminanza relativa delle WCAG 2.1, sugli sfondi su cui compare.
+ */
+
 :root {
+  --sfondo: #f4f1ea;
+  --superficie: #ffffff;
+  /* Testo principale: 13,85:1 sullo sfondo, 15,62:1 sulla superficie, 12,64:1 sulla riga
+     scelta, 14,10:1 sugli avvisi, 13,68:1 sugli errori, 13,38:1 sulle informazioni. */
+  --testo: #1c2430;
+  /* Testo secondario: 6,89:1 sullo sfondo, 7,77:1 sulla superficie, 6,29:1 sulla riga scelta. */
+  --testo-2: #4a5361;
+  /* Bordi dei campi: 4,28:1 sulla superficie, 3,79:1 sullo sfondo. */
+  --bordo: #737b87;
+  /* Pulsante principale: testo bianco a 8,39:1; come colore del testo 8,39:1 sulla
+     superficie, 7,44:1 sullo sfondo, 6,79:1 sulla riga scelta, 7,18:1 sulle informazioni. */
+  --primario: #1d4e89;
+  /* Pulsante principale al passaggio del mouse: testo bianco a 11,12:1. */
+  --primario-scuro: #163c6a;
+  /* Indicatore del fuoco: 5,57:1 sullo sfondo, 6,29:1 sulla superficie, 5,09:1 sulla riga
+     scelta. */
+  --fuoco: #1a5fb4;
+  /* Errori e pericolo: 7,81:1 sulla superficie, 6,93:1 sullo sfondo, 6,84:1 sul fondo degli
+     errori; testo bianco sul pulsante "Elimina definitivamente" a 7,81:1. */
+  --errore: #a3161b;
+  --errore-sfondo: #fdeced;
+  /* Avvisi: testo a 9,87:1 sul fondo dell'avviso; bordo a 4,44:1 sul fondo dell'avviso e a
+     4,92:1 sulla superficie. */
+  --avviso-testo: #4d3a00;
+  --avviso-bordo: #8a6d00;
+  --avviso-sfondo: #fff3cd;
+  --info-sfondo: #e7eef8;
+  --selezione: #dfe8f5;
+
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  color: #1c2430;
-  background: #f4f1ea;
+  font-size: 100%;
+  line-height: 1.5;
+  color: var(--testo);
+  background: var(--sfondo);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
 }
 
 body {
   margin: 0;
 }
 
-.app {
-  max-width: 40rem;
-  margin: 0 auto;
-  padding: 4rem 1.5rem;
+h1,
+h2 {
+  line-height: 1.25;
+  margin: 0 0 0.75rem;
 }
 
-.nota {
-  color: #5a6472;
+h1 {
+  font-size: 1.75rem;
+}
+
+h2 {
+  font-size: 1.375rem;
+}
+
+p {
+  margin: 0 0 0.75rem;
+}
+
+/* Il fuoco si vede sempre, anche sulle intestazioni che lo ricevono dal codice. */
+:focus-visible {
+  outline: 3px solid var(--fuoco);
+  outline-offset: 2px;
+}
+
+[tabindex="-1"]:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.icona {
+  width: 1.25em;
+  height: 1.25em;
+  flex: none;
+  vertical-align: -0.25em;
+}
+
+/* --- Pulsanti: almeno 24 × 24 pixel, qui 44 di altezza --- */
+
+button {
+  font: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2.75rem;
+  padding: 0.5rem 1rem;
+  border: 2px solid var(--primario);
+  border-radius: 0.5rem;
+  background: var(--superficie);
+  color: var(--primario);
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+
+button:hover {
+  background: var(--info-sfondo);
+}
+
+button.primario {
+  background: var(--primario);
+  color: #ffffff;
+}
+
+button.primario:hover {
+  background: var(--primario-scuro);
+  border-color: var(--primario-scuro);
+}
+
+button.pericolo {
+  background: var(--errore);
+  border-color: var(--errore);
+  color: #ffffff;
+}
+
+button.pericolo-leggero {
+  border-color: var(--errore);
+  color: var(--errore);
+}
+
+button.pericolo-leggero:hover {
+  background: var(--errore-sfondo);
+}
+
+button.piccolo {
+  min-height: 2rem;
+  padding: 0.2rem 0.75rem;
+  font-size: 0.9375rem;
+}
+
+button.collegamento {
+  min-height: 1.5rem;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--primario);
+  text-decoration: underline;
+}
+
+button[aria-disabled="true"] {
+  cursor: progress;
+}
+
+button[aria-pressed="true"] {
+  background: var(--primario);
+  color: #ffffff;
+}
+
+.azioni {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin: 1rem 0;
+}
+
+/* --- Campi --- */
+
+.campo {
+  margin: 0 0 1.25rem;
+}
+
+.campo label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 0.25rem;
+}
+
+.obbligatorio {
+  font-weight: 400;
+}
+
+input,
+textarea,
+select {
+  font: inherit;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 2px solid var(--bordo);
+  border-radius: 0.5rem;
+  background: var(--superficie);
+  color: var(--testo);
+}
+
+textarea {
+  resize: vertical;
+}
+
+input[aria-invalid="true"],
+textarea[aria-invalid="true"],
+select[aria-invalid="true"] {
+  border-color: var(--errore);
+}
+
+.aiuto {
+  color: var(--testo-2);
+  font-size: 0.9375rem;
+}
+
+.campo .aiuto {
+  margin-bottom: 0.25rem;
+}
+
+.errore-campo {
+  color: var(--errore);
+  font-weight: 600;
+  margin: 0.25rem 0 0;
+}
+
+/* Il simbolo prima del testo: l'errore non è affidato solo al colore. */
+.errore-campo::before {
+  content: "✕ ";
+}
+
+fieldset {
+  border: none;
+  padding: 0;
+  margin: 0 0 1.5rem;
+}
+
+legend {
+  font-size: 1.125rem;
+  font-weight: 700;
+  padding: 0;
+  margin-bottom: 0.5rem;
+}
+
+.spunta {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.spunta input {
+  width: 1.5rem;
+  min-height: 1.5rem;
+  height: 1.5rem;
+  margin: 0;
+  accent-color: var(--primario);
+}
+
+.spunta label {
+  font-weight: 600;
+}
+
+/* --- Riquadri: avvisi, errori, informazioni --- */
+
+.riquadro {
+  border: 2px solid var(--bordo);
+  border-left-width: 0.4rem;
+  border-radius: 0.5rem;
+  padding: 0.75rem 1rem;
+  margin: 0 0 1rem;
+  background: var(--superficie);
+}
+
+.riquadro > :last-child {
+  margin-bottom: 0;
+}
+
+.riquadro.errore {
+  border-color: var(--errore);
+  background: var(--errore-sfondo);
+}
+
+.riquadro.avviso {
+  border-color: var(--avviso-bordo);
+  background: var(--avviso-sfondo);
+  color: var(--avviso-testo);
+}
+
+.riquadro.info {
+  border-color: var(--primario);
+  background: var(--info-sfondo);
+}
+
+.stato {
+  min-height: 1.5rem;
+  color: var(--testo-2);
+}
+
+.sopratitolo {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--testo-2);
+  font-weight: 600;
+  margin-bottom: 0.25rem;
+}
+
+/* --- Crea e Sblocca --- */
+
+.schermata {
+  max-width: 36rem;
+  margin: 0 auto;
+  padding: 3rem 1.5rem;
+}
+
+/* --- Cassaforte aperta --- */
+
+.cassaforte {
+  max-width: 80rem;
+  margin: 0 auto;
+  padding: 1rem 1.5rem 5rem;
+}
+
+.barra {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-bottom: 1rem;
+  margin-bottom: 1rem;
+  border-bottom: 2px solid var(--bordo);
+}
+
+.barra h1 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.barra-azioni {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: minmax(18rem, 26rem) 1fr;
+  gap: 1.5rem;
+  align-items: start;
+}
+
+.filtri {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.filtri button {
+  min-height: 2.25rem;
+  padding: 0.25rem 0.75rem;
+  border-radius: 999px;
+  font-size: 0.9375rem;
+}
+
+.conteggio {
+  color: var(--testo-2);
+  font-size: 0.9375rem;
+  margin-bottom: 0.5rem;
+}
+
+.righe {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.riga {
+  width: 100%;
+  justify-content: flex-start;
+  gap: 0.75rem;
+  text-align: left;
+  border: 2px solid var(--bordo);
+  color: var(--testo);
+  padding: 0.6rem 0.75rem;
+}
+
+.riga .icona {
+  color: var(--testo-2);
+}
+
+.riga[aria-current="true"] {
+  background: var(--selezione);
+  border-color: var(--primario);
+  box-shadow: inset 0.3rem 0 0 var(--primario);
+}
+
+.riga-testo {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.riga-titolo {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.riga-sotto {
+  color: var(--testo-2);
+  font-size: 0.9375rem;
+  overflow-wrap: anywhere;
+}
+
+.da-verificare {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex: none;
+  padding: 0.1rem 0.5rem;
+  border: 2px solid var(--avviso-bordo);
+  border-radius: 999px;
+  background: var(--avviso-sfondo);
+  color: var(--avviso-testo);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.vuota {
+  padding: 1.5rem;
+  border: 2px dashed var(--bordo);
+  border-radius: 0.5rem;
+  background: var(--superficie);
+}
+
+.dettaglio {
+  background: var(--superficie);
+  border: 2px solid var(--bordo);
+  border-radius: 0.75rem;
+  padding: 1.25rem 1.5rem;
+  min-width: 0;
+}
+
+.dettaglio-vuoto {
+  color: var(--testo-2);
+}
+
+.dettaglio-testa {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+}
+
+.dettaglio h2 {
+  overflow-wrap: anywhere;
+}
+
+.campi {
+  margin: 1rem 0;
+}
+
+.voce-campo {
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--bordo);
+}
+
+.voce-campo dt {
+  font-weight: 600;
+  color: var(--testo-2);
+  font-size: 0.9375rem;
+}
+
+.voce-campo dd {
+  margin: 0.25rem 0 0;
+}
+
+/* I valori sono sempre testo: anche quelli fuori regola non cambiano la pagina (§1.6). */
+.valore {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.segreto {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+}
+
+.segreto .valore {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+.segreto .valore-righe {
+  flex-basis: 100%;
+  font-family: inherit;
+}
+
+.segreto .aiuto {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.mascherato {
+  letter-spacing: 0.1em;
+}
+
+.segreto-azioni {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.problema {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+  margin: 0.5rem 0;
+  color: var(--avviso-testo);
+  background: var(--avviso-sfondo);
+  border-left: 0.3rem solid var(--avviso-bordo);
+  padding: 0.4rem 0.6rem;
+}
+
+.correzione {
+  margin-top: 0.75rem;
+  padding: 0.75rem;
+  border: 2px solid var(--bordo);
+  border-radius: 0.5rem;
+}
+
+.conferma {
+  margin-top: 1rem;
+}
+
+/* --- Aggiungi voce --- */
+
+.aggiungi {
+  max-width: 40rem;
+}
+
+.aggiungi h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.scelta-tipo {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  gap: 0.75rem;
+}
+
+.tipo-grande {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  column-gap: 0.75rem;
+  text-align: left;
+  padding: 1rem;
+  color: var(--testo);
+}
+
+.tipo-grande .icona {
+  grid-row: span 2;
+  width: 2rem;
+  height: 2rem;
+  color: var(--primario);
+}
+
+.tipo-nome {
+  font-weight: 700;
+  font-size: 1.125rem;
+}
+
+.tipo-descrizione {
+  color: var(--testo-2);
+  font-size: 0.9375rem;
+}
+
+/* --- Copiato negli appunti --- */
+
+.copia {
+  position: fixed;
+  left: 50%;
+  bottom: 1.5rem;
+  transform: translateX(-50%);
+  max-width: calc(100% - 2rem);
+  padding: 0.75rem 1.25rem;
+  border-radius: 0.5rem;
+  background: var(--testo);
+  /* Testo bianco sul fondo scuro: 15,62:1. */
+  color: #ffffff;
+}
+
+/* --- Schermi stretti e zoom al 200 %: il dettaglio prende il posto dell'elenco --- */
+
+@media (max-width: 52rem) {
+  .layout {
+    grid-template-columns: 1fr;
+  }
+
+  .layout.con-dettaglio .elenco,
+  .layout .dettaglio-vuoto {
+    display: none;
+  }
+
+  .cassaforte,
+  .schermata {
+    padding-left: 1rem;
+    padding-right: 1rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
 }
