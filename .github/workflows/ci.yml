@@ -76,6 +76,11 @@ jobs:
   shell:
     # Il codice degli appunti è diverso per sistema: su macOS AppKit, su Windows arboard con le
     # esclusioni (design fase 1, §4). Linux è già nel job "Test e clippy".
+    #
+    # Nella regola "Protezione di main" è obbligatorio solo "Guscio su Windows". "Guscio su macOS"
+    # è informativo: gira a ogni push ma non blocca il merge, perché GitHub troppo spesso non gli
+    # assegna nessuna macchina e il job viene annullato dopo 15 minuti. Il codice per macOS si
+    # prova in locale su un Mac prima del merge.
     name: Guscio su ${{ matrix.name }}
     strategy:
       fail-fast: false
