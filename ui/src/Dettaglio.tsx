@@ -1,8 +1,16 @@
 // Il dettaglio di una voce (design fase 1, §6.3): i campi di classe dettaglio, i segreti
 // nascosti con "Mostra" e "Copia", "Elimina" con conferma. Per una voce da verificare, sotto
-// ogni campo segnalato c'è il problema e si corregge un campo alla volta.
+// ogni campo segnalato c'è il problema e si corregge un campo alla volta. "Modifica" apre il
+// modulo della voce al posto del dettaglio (design della beta, §2).
 
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type MutableRefObject,
+} from "react";
 import {
   api,
   commandError,
@@ -13,6 +21,7 @@ import {
 import { CampoVoce, type FieldElement } from "./CampoVoce";
 import { Icona } from "./Icone";
 import { problemMessage } from "./messaggi";
+import { ModuloVoce, type Changes, type EditGuard } from "./ModuloVoce";
 import { ValoreSegreto } from "./ValoreSegreto";
 import {
   KEY_TITLE,
@@ -25,6 +34,8 @@ import {
 
 interface Props {
   id: string;
+  /** Dove il modulo di modifica si fa trovare dal blocco e dal cambio di voce. */
+  guard: MutableRefObject<EditGuard | null>;
   onClose: () => void;
   onDeleted: (report: SaveReport) => void;
   onUpdated: (result: EntryResult) => void;
@@ -32,13 +43,17 @@ interface Props {
   onError: (err: unknown) => void;
 }
 
-export function Dettaglio({ id, onClose, onDeleted, onUpdated, onCopied, onError }: Props) {
+export function Dettaglio({ id, guard, onClose, onDeleted, onUpdated, onCopied, onError }: Props) {
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const editRef = useRef<HTMLButtonElement>(null);
   const deleteRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const [detail, setDetail] = useState<EntryDetail | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [editing, setEditing] = useState<number | null>(null);
+  const [modifying, setModifying] = useState(false);
+  const [message, setMessage] = useState("");
+  const [focusAfter, setFocusAfter] = useState<"heading" | "edit" | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -65,6 +80,13 @@ export function Dettaglio({ id, onClose, onDeleted, onUpdated, onCopied, onError
   useEffect(() => {
     if (confirming) cancelRef.current?.focus();
   }, [confirming]);
+
+  // Chiuso il modulo, il fuoco va al titolo dopo un salvataggio, a "Modifica" con "Annulla".
+  useEffect(() => {
+    if (modifying || focusAfter === null) return;
+    (focusAfter === "edit" ? editRef : headingRef).current?.focus();
+    setFocusAfter(null);
+  }, [modifying, focusAfter]);
 
   if (!detail) {
     return (
@@ -120,6 +142,42 @@ export function Dettaglio({ id, onClose, onDeleted, onUpdated, onCopied, onError
     }
   }
 
+  function startModify() {
+    setEditing(null);
+    setConfirming(false);
+    setMessage("");
+    setModifying(true);
+  }
+
+  /** Chiude il modulo; dopo un salvataggio la voce si ricarica. */
+  async function endModify(focus: "heading" | "edit", text: string, reload: boolean) {
+    if (reload) {
+      try {
+        setDetail(await api.entryGet(id));
+      } catch (err) {
+        onError(err);
+      }
+    }
+    setModifying(false);
+    setMessage(text);
+    setFocusAfter(focus);
+  }
+
+  async function saveModify({ fields, clear }: Changes) {
+    let result: EntryResult;
+    try {
+      result = await api.entryUpdate(id, fields, clear);
+    } catch (err) {
+      // Con una modifica rimasta da salvare la voce è già cambiata nella cassaforte aperta:
+      // il modulo si chiude e il dettaglio mostra i valori nuovi. L'errore lo mostra la
+      // cassaforte, come per gli altri comandi.
+      if (commandError(err).unsaved) void endModify("heading", "", true);
+      throw err;
+    }
+    onUpdated(result);
+    await endModify("heading", "Modifiche salvate.", true);
+  }
+
   /** Il problema di un campo segnalato e la sua correzione. Per il titolo, che non ha
    *  un'etichetta sua nel dettaglio, il messaggio dice di quale campo si tratta. */
   function renderProblem(field: FieldDef, named = false) {
@@ -154,15 +212,59 @@ export function Dettaglio({ id, onClose, onDeleted, onUpdated, onCopied, onError
     );
   }
 
+  // Lo stesso elemento nelle due viste, grazie alla chiave: così i lettori di schermo
+  // annunciano il messaggio che compare quando il modulo si chiude.
+  const status = (
+    <p key="stato" className="stato" role="status">
+      {message}
+    </p>
+  );
+
+  if (modifying && kind) {
+    return (
+      <section className="dettaglio" aria-labelledby="titolo-modifica">
+        <p className="sopratitolo">
+          <Icona name={kind.icon} /> {kind.name}
+        </p>
+        <ModuloVoce
+          kind={kind}
+          idPrefix="modifica"
+          headingId="titolo-modifica"
+          heading={value(KEY_TITLE)?.value ? `Modifica: «${title}»` : "Modifica: voce senza titolo"}
+          current={detail}
+          guard={guard}
+          onSave={saveModify}
+          onNothingToSave={() => void endModify("heading", "Nessuna modifica da salvare.", false)}
+          onCancel={() => void endModify("edit", "", false)}
+          onFailed={onError}
+        />
+        {status}
+      </section>
+    );
+  }
+
   return (
     <section className="dettaglio" aria-labelledby="titolo-voce" onKeyDown={onKeyDown}>
       <div className="dettaglio-testa">
         <p className="sopratitolo">
           {kind && <Icona name={kind.icon} />} {kind?.name ?? "Voce"}
         </p>
-        <button type="button" className="piccolo" onClick={onClose} aria-label="Chiudi la voce">
-          Chiudi
-        </button>
+        <div className="dettaglio-azioni">
+          {kind && (
+            <button
+              ref={editRef}
+              type="button"
+              className="piccolo"
+              onClick={startModify}
+              aria-label="Modifica la voce"
+            >
+              Modifica
+            </button>
+          )}
+          <button type="button" className="piccolo" onClick={onClose} aria-label="Chiudi la voce">
+            Chiudi
+          </button>
+        </div>
       </div>
       <h2 id="titolo-voce" ref={headingRef} tabIndex={-1}>
         {title}
@@ -255,6 +357,7 @@ export function Dettaglio({ id, onClose, onDeleted, onUpdated, onCopied, onError
           </button>
         </div>
       )}
+      {status}
     </section>
   );
 }

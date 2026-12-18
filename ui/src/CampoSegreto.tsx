@@ -8,7 +8,8 @@
 //   ortografico, perché le tastiere non imparino i segreti e il webview non offra di salvarli;
 // - nessun controllo dal vivo: le regole le controlla il Rust all'invio.
 
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
+import { Icona } from "./Icone";
 
 export type SecretKind = "password" | "text" | "multiline" | "iban";
 
@@ -26,6 +27,11 @@ interface Props {
   describedBy?: string;
   /** L'errore si annuncia da solo: per i moduli con un solo errore possibile, senza riepilogo. */
   announceError?: boolean;
+  /** Il problema di un campo in una voce da verificare. */
+  problem?: string;
+  disabled?: boolean;
+  /** Dopo il campo, per esempio la casella "Svuota". */
+  after?: ReactNode;
 }
 
 export function CampoSegreto({
@@ -38,12 +44,18 @@ export function CampoSegreto({
   error,
   describedBy,
   announceError,
+  problem,
+  disabled,
+  after,
 }: Props) {
   const hintId = hint ? `${id}-aiuto` : undefined;
+  const problemId = problem ? `${id}-problema` : undefined;
   const errorId = error ? `${id}-errore` : undefined;
-  const described = [hintId, errorId, describedBy].filter(Boolean).join(" ") || undefined;
+  const described =
+    [hintId, problemId, errorId, describedBy].filter(Boolean).join(" ") || undefined;
   const common = {
     id,
+    disabled,
     autoComplete: "off",
     autoCorrect: "off",
     autoCapitalize: "off",
@@ -74,11 +86,17 @@ export function CampoSegreto({
           {...common}
         />
       )}
+      {problem && (
+        <p id={problemId} className="problema">
+          <Icona name="avviso" /> {problem}
+        </p>
+      )}
       {error && (
         <p id={errorId} className="errore-campo" role={announceError ? "alert" : undefined}>
           {error}
         </p>
       )}
+      {after}
     </div>
   );
 }

@@ -4,17 +4,26 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, commandError, type UnlockResult, type VaultLocked } from "./api";
 import { CampoSegreto, type SecretElement } from "./CampoSegreto";
 import { Icona } from "./Icone";
-import { errorMessage, lockReasonText, lockSaveText } from "./messaggi";
+import { EDIT_LOST, errorMessage, lockReasonText, lockSaveText } from "./messaggi";
 
 interface Props {
   vaultName: string;
   lockInfo: VaultLocked | null;
   notice: string | null;
+  /** Al blocco c'era una modifica in corso, che non è stata salvata. */
+  editLost: boolean;
   onUnlocked: (result: UnlockResult) => void;
   onVaultChosen: (vaultName: string, configSaved: boolean) => void;
 }
 
-export function Sblocca({ vaultName, lockInfo, notice, onUnlocked, onVaultChosen }: Props) {
+export function Sblocca({
+  vaultName,
+  lockInfo,
+  notice,
+  editLost,
+  onUnlocked,
+  onVaultChosen,
+}: Props) {
   const passwordRef = useRef<SecretElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [choosing, setChoosing] = useState(false);
@@ -79,6 +88,7 @@ export function Sblocca({ vaultName, lockInfo, notice, onUnlocked, onVaultChosen
         </div>
       )}
       {notice && <p className="riquadro avviso">{notice}</p>}
+      {editLost && <p className="riquadro avviso">{EDIT_LOST}</p>}
 
       <form noValidate onSubmit={submit} aria-busy={busy}>
         <CampoSegreto

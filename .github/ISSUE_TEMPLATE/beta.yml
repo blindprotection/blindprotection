@@ -12,7 +12,7 @@ body:
     id: versione-app
     attributes:
       label: Versione dell'app
-      description: È nel nome del file scaricato, oppure nel Finder con un clic destro su Blind Protection nella cartella Applicazioni → Ottieni informazioni.
+      description: È nel nome del file scaricato, oppure nel Finder con un clic destro su Blind Protection nella cartella Applicazioni → Ottieni informazioni. Dopo la 0.1.0 è anche nell'app, con il pulsante Informazioni in fondo a ogni schermata.
       placeholder: "0.1.0"
     validations:
       required: true

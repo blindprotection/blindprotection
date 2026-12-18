@@ -1,6 +1,6 @@
 # Design: la beta per Mac
 
-Stato: **APPROVATO** (revisione 3, 18 dicembre 2026). La revisione 0, proposta il 17 dicembre, è approvata con le dieci decisioni del §3 e con le dipendenze del §1.11. La revisione 1 aggiunge le tre richieste fatte con l'approvazione: la pagina della beta in due livelli, le segnalazioni senza account GitHub (§1.8) e la voce "Informazioni" (§2.8).
+Stato: **APPROVATO** (revisione 4, 18 dicembre 2026). La revisione 0, proposta il 17 dicembre, è approvata con le dieci decisioni del §3 e con le dipendenze del §1.11. La revisione 1 aggiunge le tre richieste fatte con l'approvazione: la pagina della beta in due livelli, le segnalazioni senza account GitHub (§1.8) e la voce "Informazioni" (§2.8).
 
 Copre i punti 1 e 2 della beta; i punti 3 e 4 arriveranno come revisioni di questo documento.
 
@@ -247,7 +247,7 @@ Nessun cambiamento a bp-core né al guscio, anche con la voce "Informazioni" (§
 ### 2.4 Salvataggio
 
 - **Che cosa si manda:** solo i campi cambiati.
-  - Un campo di elenco o di dettaglio si manda se il valore è diverso dall'originale.
+  - Un campo di elenco o di dettaglio si manda se il valore è diverso da quello che il campo mostrava all'apertura del modulo (revisione 4, §2.5).
   - Un campo segreto si manda se è scritto.
   - I campi di elenco o di dettaglio svuotati e i campi segreti con "Svuota" vanno tra i campi da svuotare.
 - **Nessun cambiamento:** nessuna chiamata. Il modulo si chiude e un messaggio di stato dice "Nessuna modifica da salvare.".
@@ -267,7 +267,7 @@ Nessun cambiamento a bp-core né al guscio, anche con la voce "Informazioni" (§
 - **Con modifiche:** compare una conferma in linea, "Annullare le modifiche? Quello che hai scritto si perde.", con "Annulla le modifiche" e "Continua a modificare". Il fuoco va su "Continua a modificare"; Esc sulla conferma torna al modulo.
 - **Stessa conferma** se, con modifiche in corso, si sceglie un'altra voce nell'elenco o si preme "Aggiungi".
 - **Come si capisce se ci sono modifiche:**
-  - i campi di elenco e di dettaglio si confrontano con i valori originali;
+  - i campi di elenco e di dettaglio si confrontano con il valore che il campo mostrava all'apertura del modulo, non con quello salvato (revisione 4). Di solito sono uguali. Non lo sono per un valore che il campo non sa mostrare: per esempio una data non valida in una voce da verificare, che il campo data mostra vuota. Così quel valore si può lasciare com'è, come dice il §2.3, senza che il salvataggio lo svuoti;
   - per i campi segreti si guarda solo se sono vuoti, senza tenere il valore;
   - si guardano anche le caselle "Svuota".
 - **Blocco** (a mano, per inattività, al risveglio, alla chiusura della finestra):
@@ -350,3 +350,4 @@ Le prime dieci sono approvate il 18 dicembre 2026; le ultime tre sono le aggiunt
 | 1 | 18/12/2026 | Aggiunte dell'approvazione: pagina della beta in due livelli, segnalazioni a chi ha invitato per chi non ha un account GitHub (§1.8), voce "Informazioni" con la versione (§2.8). |
 | 2 | 18/12/2026 | Avvertenza della beta: la stessa frase nel README, nella pagina della beta e nella nota di ogni release, al posto di "Non usarlo per dati reali" (§1.8). |
 | 3 | 18/12/2026 | Dalla prova del rilascio 0.1.0 su macOS 27.2.1: i testi delle finestre di macOS nella pagina della beta e il permesso per la cartella Documenti (§1.2, §1.6). |
+| 4 | 18/12/2026 | Modifica di una voce: i campi di elenco e di dettaglio si confrontano con il valore mostrato all'apertura del modulo, così un valore che il campo non sa mostrare resta com'è (§2.4, §2.5). |
