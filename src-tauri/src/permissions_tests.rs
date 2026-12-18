@@ -110,3 +110,15 @@ fn la_finestra_e_protetta_dalle_catture_e_senza_strumenti_per_sviluppatori() {
     assert_eq!(conf["app"]["withGlobalTauri"], false);
     assert_eq!(conf["app"]["security"]["freezePrototype"], true);
 }
+
+/// Design della beta, §1.2 e §1.3: firma ad hoc, macOS 15 o successivo, e la stessa versione
+/// in Cargo, in Tauri e nell'interfaccia (quella che mostra "Informazioni").
+#[test]
+fn pacchetto_per_macos_firmato_ad_hoc_e_con_una_sola_versione() {
+    let conf = json(include_str!("../tauri.conf.json"));
+    assert_eq!(conf["bundle"]["macOS"]["signingIdentity"], "-");
+    assert_eq!(conf["bundle"]["macOS"]["minimumSystemVersion"], "15.0");
+    let ui = json(include_str!("../../ui/package.json"));
+    assert_eq!(conf["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(ui["version"], env!("CARGO_PKG_VERSION"));
+}

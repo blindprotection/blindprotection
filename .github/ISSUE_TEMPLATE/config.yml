@@ -1,0 +1,6 @@
+# Design della beta, §1.9: niente segnalazioni vuote, così ognuna passa dalla casella sui dati.
+blank_issues_enabled: false
+contact_links:
+  - name: Vulnerabilità di sicurezza
+    url: https://github.com/blindprotection/blindprotection/security/advisories/new
+    about: Segnalala in privato, non in una segnalazione pubblica.
