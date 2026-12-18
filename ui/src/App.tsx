@@ -6,7 +6,7 @@
 // Quando bloccare lo decide solo il Rust (§3.2): l'interfaccia segnala l'attività dell'utente
 // e reagisce all'evento `vault-locked`.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import {
   api,
@@ -21,7 +21,9 @@ import {
 } from "./api";
 import { Cassaforte } from "./Cassaforte";
 import { CreaCassaforte } from "./CreaCassaforte";
-import { CONFIG_NOT_SAVED, lockReasonText } from "./messaggi";
+import { Informazioni } from "./Informazioni";
+import { CONFIG_NOT_SAVED, EDIT_LOST, lockReasonText } from "./messaggi";
+import type { EditGuard } from "./ModuloVoce";
 import { Sblocca } from "./Sblocca";
 
 /** `activity` al massimo una volta ogni 15 secondi (§2.3). */
@@ -31,7 +33,14 @@ type Screen =
   | { name: "loading" }
   | { name: "unreachable" }
   | { name: "create" }
-  | { name: "unlock"; vaultName: string; lockInfo: VaultLocked | null; notice: string | null }
+  | {
+      name: "unlock";
+      vaultName: string;
+      lockInfo: VaultLocked | null;
+      notice: string | null;
+      /** Al blocco il modulo di modifica aveva modifiche: sono andate perse (beta, §2.5). */
+      editLost: boolean;
+    }
   | {
       name: "vault";
       vaultName: string;
@@ -47,22 +56,39 @@ export default function App() {
   const [screen, setScreen] = useState<Screen>({ name: "loading" });
   const [saveWarning, setSaveWarning] = useState(false);
   const [announcement, setAnnouncement] = useState("");
+  const editGuard = useRef<EditGuard | null>(null);
+  // Il blocco a mano arriva due volte, dal comando e dall'evento, in un ordine qualsiasi:
+  // l'annuncio tiene il motivo e la modifica persa, anche quando il modulo non c'è più.
+  const lockReasonRef = useRef("");
+  const editLostRef = useRef(false);
 
   const toUnlock = useCallback((info: VaultLocked | null, notice: string | null = null) => {
+    // Si guarda adesso, quando il modulo è ancora nella pagina: al prossimo render sparisce.
+    const editLost = editGuard.current?.dirty() ?? false;
+    if (editLost) editLostRef.current = true;
     setScreen((prev) => {
       if (prev.name === "unlock") {
-        return { ...prev, lockInfo: info ?? prev.lockInfo, notice: notice ?? prev.notice };
+        return {
+          ...prev,
+          lockInfo: info ?? prev.lockInfo,
+          notice: notice ?? prev.notice,
+          editLost: prev.editLost || editLost,
+        };
       }
       if (prev.name !== "vault") return prev;
-      return { name: "unlock", vaultName: prev.vaultName, lockInfo: info, notice };
+      return { name: "unlock", vaultName: prev.vaultName, lockInfo: info, notice, editLost };
     });
     setSaveWarning(false);
-    if (info) setAnnouncement(lockReasonText(info.reason));
+    if (info) lockReasonRef.current = lockReasonText(info.reason);
+    const said = [lockReasonRef.current, editLostRef.current ? EDIT_LOST : ""].filter(Boolean);
+    if (said.length > 0) setAnnouncement(said.join(" "));
   }, []);
 
   const openVault = useCallback(
     (vaultName: string, entries: EntryRow[], warnings: Warning[]) => {
       sessions += 1;
+      lockReasonRef.current = "";
+      editLostRef.current = false;
       setScreen({ name: "vault", vaultName, entries, warnings, session: sessions });
     },
     [],
@@ -84,6 +110,7 @@ export default function App() {
             vaultName: status.vaultName ?? "Cassaforte",
             lockInfo: null,
             notice: null,
+            editLost: false,
           });
         } else {
           setScreen({ name: "create" });
@@ -94,7 +121,13 @@ export default function App() {
           // Bloccata tra le due richieste: si ricomincia dallo stato.
           const status = await api.appStatus().catch(() => null);
           if (active && status?.vaultName) {
-            setScreen({ name: "unlock", vaultName: status.vaultName, lockInfo: null, notice: null });
+            setScreen({
+              name: "unlock",
+              vaultName: status.vaultName,
+              lockInfo: null,
+              notice: null,
+              editLost: false,
+            });
             return;
           }
         }
@@ -180,6 +213,7 @@ export default function App() {
       vaultName,
       lockInfo: null,
       notice: configSaved ? null : CONFIG_NOT_SAVED,
+      editLost: false,
     });
   }
 
@@ -219,6 +253,7 @@ export default function App() {
           vaultName={screen.vaultName}
           lockInfo={screen.lockInfo}
           notice={screen.notice}
+          editLost={screen.editLost}
           onUnlocked={unlocked}
           onVaultChosen={vaultChosen}
         />
@@ -233,7 +268,11 @@ export default function App() {
           onSaveReport={saveReport}
           onLocked={(notice) => toUnlock(null, notice ?? null)}
           onLock={lockNow}
+          editGuard={editGuard}
         />
+      )}
+      {(screen.name === "create" || screen.name === "unlock" || screen.name === "vault") && (
+        <Informazioni key={screen.name} wide={screen.name === "vault"} />
       )}
     </>
   );

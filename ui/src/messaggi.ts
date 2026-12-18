@@ -119,5 +119,8 @@ export function lockSaveText(save: LockSave): string | null {
 export const CONFIG_NOT_SAVED =
   "Non sono riuscito a scrivere la configurazione dell'app: la cassaforte funziona, ma la prossima volta potrei non ricordarla.";
 
+/** Sulla schermata di sblocco, se al blocco il modulo di modifica aveva modifiche. */
+export const EDIT_LOST = "La modifica in corso non è stata salvata.";
+
 export const UNSAVED_CHANGE =
   "La modifica è nella cassaforte aperta ma non è salvata su disco: riprovo al prossimo salvataggio e quando la blocchi.";

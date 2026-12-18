@@ -2,7 +2,7 @@
 // (design fase 1, §6.3 e §6.4). Al blocco questo componente si smonta, e con lui spariscono
 // righe, dettaglio, valori mostrati e moduli (§3.3, punto 5).
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import {
   api,
   commandError,
@@ -16,6 +16,7 @@ import { Dettaglio } from "./Dettaglio";
 import { Elenco } from "./Elenco";
 import { Icona } from "./Icone";
 import { CONFIG_NOT_SAVED, UNSAVED_CHANGE, errorMessage } from "./messaggi";
+import type { EditGuard } from "./ModuloVoce";
 import type { FieldDef } from "./voci";
 
 /** Dopo quanto il guscio svuota gli appunti (§4). */
@@ -33,6 +34,8 @@ interface Props {
   onLocked: (notice?: string) => void;
   /** "Blocca" o Cmd/Ctrl+L. */
   onLock: () => void;
+  /** Il modulo di modifica aperto, se c'è: lo interrogano il blocco e il cambio di voce. */
+  editGuard: MutableRefObject<EditGuard | null>;
 }
 
 interface Banner {
@@ -54,6 +57,7 @@ export function Cassaforte({
   onSaveReport,
   onLocked,
   onLock,
+  editGuard,
 }: Props) {
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [entries, setEntries] = useState(initialEntries);
@@ -127,10 +131,27 @@ export function Cassaforte({
     }
   }
 
+  /** Con modifiche in corso, prima la conferma del modulo (design della beta, §2.5). */
+  function guarded(action: () => void) {
+    const guard = editGuard.current;
+    if (guard?.dirty()) guard.confirm(action);
+    else action();
+  }
+
   function startAdd() {
-    setBanner(null);
-    setSelectedId(null);
-    setAdding(true);
+    guarded(() => {
+      setBanner(null);
+      setSelectedId(null);
+      setAdding(true);
+    });
+  }
+
+  function select(id: string) {
+    if (id === selectedId) return;
+    guarded(() => {
+      setBanner(null);
+      setSelectedId(id);
+    });
   }
 
   async function added(result: EntryResult) {
@@ -305,16 +326,14 @@ export function Cassaforte({
             filter={filter}
             onFilter={setFilter}
             selectedId={selectedId}
-            onSelect={(id) => {
-              setBanner(null);
-              setSelectedId(id);
-            }}
+            onSelect={select}
             onAdd={startAdd}
           />
           {selectedId ? (
             <Dettaglio
               key={selectedId}
               id={selectedId}
+              guard={editGuard}
               onClose={closeDetail}
               onDeleted={deleted}
               onUpdated={updated}

@@ -50,7 +50,7 @@ L'app non si aggiorna da sola, perché non si collega a internet. Della beta nuo
 
 **In tutti e due i casi non scrivere mai password, contenuti della cassaforte o dati personali.** Le segnalazioni su GitHub sono pubbliche. Descrivi che cosa hai fatto e che cosa è successo; se serve un esempio, inventalo.
 
-- **La versione dell'app** è nel nome del file scaricato. Si legge anche nel Finder, con un clic destro su Blind Protection nella cartella Applicazioni → Ottieni informazioni.
+- **La versione dell'app** è nel nome del file scaricato. Si legge anche nel Finder, con un clic destro su Blind Protection nella cartella Applicazioni → Ottieni informazioni. Dopo la 0.1.0 è anche nell'app, con il pulsante **Informazioni** in fondo a ogni schermata, anche a cassaforte bloccata.
 - **Nelle catture dello schermo la finestra dell'app non compare.** È voluto, per proteggere i dati: non aggirarlo, per esempio fotografando lo schermo.
 - **Una vulnerabilità di sicurezza** si segnala in privato, come spiegato in [SECURITY.md](../SECURITY.md), non in una segnalazione pubblica.
 
