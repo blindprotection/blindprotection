@@ -1,0 +1,63 @@
+name: Problema nella beta
+description: Qualcosa non funziona nella beta per Mac. Non scrivere mai password, contenuti della cassaforte o dati personali.
+title: "Beta: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Questa segnalazione è pubblica.** Non scrivere mai password, contenuti della cassaforte (titoli, IBAN, numeri di documento, note) o altri dati personali. Descrivi che cosa hai fatto e che cosa è successo; se serve un esempio, inventalo.
+
+        Una vulnerabilità di sicurezza non va qui: segnalala in privato, come spiegato in [SECURITY.md](https://github.com/blindprotection/blindprotection/blob/main/SECURITY.md).
+  - type: input
+    id: versione-app
+    attributes:
+      label: Versione dell'app
+      description: È nel nome del file scaricato, oppure nel Finder con un clic destro su Blind Protection nella cartella Applicazioni → Ottieni informazioni.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: versione-macos
+    attributes:
+      label: Versione di macOS
+      description: Nel menu Apple → Informazioni su questo Mac.
+      placeholder: "macOS 27.2"
+    validations:
+      required: true
+  - type: dropdown
+    id: mac
+    attributes:
+      label: Tipo di Mac
+      options:
+        - Apple Silicon (M1 e successivi)
+        - Intel
+        - Non lo so
+    validations:
+      required: true
+  - type: textarea
+    id: cosa-hai-fatto
+    attributes:
+      label: Che cosa hai fatto
+      description: I passi, uno per riga, senza dati veri.
+    validations:
+      required: true
+  - type: textarea
+    id: atteso
+    attributes:
+      label: Che cosa ti aspettavi
+    validations:
+      required: true
+  - type: textarea
+    id: successo
+    attributes:
+      label: Che cosa è successo
+      description: Il messaggio dell'app, se c'era, copiato com'è.
+    validations:
+      required: true
+  - type: checkboxes
+    id: dati
+    attributes:
+      label: Dati personali
+      options:
+        - label: Non ho scritto password, contenuti della cassaforte o altri dati personali.
+          required: true

@@ -5,7 +5,7 @@
 > [!WARNING]
 > **Stato del progetto: in sviluppo, non ancora verificato da un audit esterno. Non usarlo per dati reali.**
 >
-> Oggi esiste il nucleo crittografico (`bp-core`) con i suoi test. L'app non permette ancora di creare una cassaforte.
+> Oggi esistono il nucleo crittografico (`bp-core`) e l'app per Mac, in beta ([come provarla](docs/beta.md)). Mancano ancora gli allegati, la copia di sicurezza dall'app e il cambio della password.
 
 Blind Protection è un'app open source che protegge i dati personali senza poterli vedere. Password, documenti, polizze, IBAN e contatti di emergenza si cifrano sul dispositivo di chi li usa, e nessuno, nemmeno chi sviluppa l'app, può leggerli.
 
@@ -50,6 +50,10 @@ Questi limiti sono descritti in dettaglio nel [§12 del design](docs/design-bpva
 - **Metadati visibili.** Chi ha accesso al disco vede il nome della cartella, la dimensione totale, il numero di allegati, la loro dimensione approssimativa e quando sono stati aggiunti; su Linux, e su alcuni dispositivi Android, anche quando un allegato è stato aperto l'ultima volta, almeno al giorno.
 - **La password passa dall'interfaccia web.** Prima di arrivare al nucleo Rust la password esiste in JavaScript, dove non si può azzerare, e il passaggio a Tauri ne fa altre copie.
 - **Copie in memoria fuori dal nostro controllo.** Il compilatore può lasciare copie temporanee sullo stack o nei registri, per esempio una parte della chiave monouso di Poly1305. Il sistema operativo può scrivere la memoria su disco (swap, ibernazione).
+
+## Provare la beta
+
+Per ora la beta è solo per Mac, con macOS 15 o successivo. Come installarla, aprirla la prima volta e segnalare un problema è spiegato in [docs/beta.md](docs/beta.md). Le versioni si scaricano dalla pagina [Releases](https://github.com/blindprotection/blindprotection/releases).
 
 ## Compilare ed eseguire i test
 
@@ -103,7 +107,7 @@ Senza argomento lo script fa girare ogni target per un'ora. Dettagli in [fuzz/RE
 | `src-tauri` | guscio Tauri 2, che espone all'interfaccia solo i comandi necessari |
 | `ui` | interfaccia in React, TypeScript e Vite, in italiano |
 | `fuzz` | target di fuzzing e semi |
-| `docs` | specifiche e risultati delle verifiche |
+| `docs` | specifiche, risultati delle verifiche e la pagina della beta |
 
 ## Segnalare una vulnerabilità
 
@@ -123,7 +127,7 @@ Il progetto è sviluppato con l'aiuto di Claude, l'assistente AI di Anthropic: p
 
 > **Status: under development, not yet audited by an external party. Do not use it for real data.**
 
-Blind Protection is an open-source app that protects personal data (passwords, documents, insurance policies, bank details, emergency contacts) without being able to see it: everything is encrypted on the user's device. Today only the cryptographic core (`bp-core`) and its tests exist; the app cannot create a vault yet.
+Blind Protection is an open-source app that protects personal data (passwords, documents, insurance policies, bank details, emergency contacts) without being able to see it: everything is encrypted on the user's device. A beta of the Mac app (macOS 15 or later) is available: see [docs/beta.md](docs/beta.md), in Italian. Attachments, backups from the app and password change are not there yet.
 
 - **Principles:** zero knowledge (no server receives the data), offline by default (the core has no network access, checked in CI), standard cryptography only (no home-made primitives), open source (GPL-3.0), no tracking.
 - **Design:** the master password, normalised to Unicode NFC, goes through Argon2id (64 MiB, 3 passes by default) to derive a key-encryption key. That key unwraps a random data key, which encrypts the content with XChaCha20-Poly1305. Each attachment has its own random key, stored in the encrypted index. A `.bpvault` is a directory containing an authenticated header plus encrypted content padded to 4 KiB, the last 3 versions, and attachments in separate files padded with Padmé. Saves are atomic. Keys and plaintext are zeroized after use; the core library contains no `unsafe` code.

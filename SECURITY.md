@@ -53,7 +53,7 @@ Segnalazioni su questi casi sono comunque benvenute se mostrano che l'app promet
 
 ## Versioni supportate
 
-Finché non esiste una versione stabile, riceve correzioni di sicurezza solo l'ultimo commit del ramo principale.
+Finché non esiste una versione stabile, ricevono correzioni di sicurezza solo l'ultima versione della beta e l'ultimo commit del ramo principale. Una correzione arriva come una nuova versione della beta: quelle già pubblicate non si cambiano, perché le release sono immutabili.
 
 ---
 
