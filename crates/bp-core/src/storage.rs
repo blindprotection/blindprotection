@@ -1,8 +1,9 @@
 //! Cartella della cassaforte, blocco, scrittura atomica e copie (design §2, §8).
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io::{self, Read};
 use std::path::Path;
+use std::time::SystemTime;
 
 use crate::crypto::NONCE_LEN;
 use crate::error::VaultError;
@@ -150,20 +151,81 @@ pub(crate) fn acquire_lock(dir: &Path) -> Result<File, VaultError> {
 
 /// Legge il file `vault`, rifiutando file oltre la dimensione massima prima di leggerli.
 pub(crate) fn read_vault_file(dir: &Path) -> Result<Vec<u8>, VaultError> {
-    let mut file = open_regular(&dir.join(VAULT_FILE), VaultError::NotAVault)?;
+    read_capped(
+        &dir.join(VAULT_FILE),
+        MAX_VAULT_FILE_LEN,
+        VaultError::NotAVault,
+        VaultError::TooLarge,
+    )
+}
+
+/// Legge un file che deve essere regolare (vedi [`open_regular`]). Oltre `max` byte dà
+/// `too_large`, prima di leggerlo.
+pub(crate) fn read_capped(
+    path: &Path,
+    max: usize,
+    not_regular: VaultError,
+    too_large: VaultError,
+) -> Result<Vec<u8>, VaultError> {
+    let mut file = open_regular(path, not_regular)?;
     let len = file.metadata()?.len();
-    if len > MAX_VAULT_FILE_LEN as u64 {
-        return Err(VaultError::TooLarge);
+    if len > max as u64 {
+        return Err(too_large);
     }
     let mut bytes = Vec::with_capacity(len as usize);
     // `take` protegge anche da un file che cresce durante la lettura.
-    (&mut file)
-        .take(MAX_VAULT_FILE_LEN as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_VAULT_FILE_LEN {
-        return Err(VaultError::TooLarge);
+    (&mut file).take(max as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > max {
+        return Err(too_large);
     }
     Ok(bytes)
+}
+
+/// Scrive `bytes` in un file nuovo (0600 su Unix), con le date `times` se indicate, e lo
+/// porta su disco; poi lo rilegge e lo confronta byte per byte (design della beta, §4.3).
+/// Una rilettura diversa dà `Io(InvalidData)`: per esempio una chiavetta che ha scritto male.
+pub(crate) fn write_verified(
+    path: &Path,
+    bytes: &[u8],
+    times: Option<SystemTime>,
+) -> Result<(), VaultError> {
+    {
+        fault(Fault::CopyWrite)?;
+        let mut file = create_private(path)?;
+        faults::write_all(Fault::CopyWrite, &mut file, bytes)?;
+        if let Some(time) = times {
+            file.set_times(FileTimes::new().set_accessed(time).set_modified(time))?;
+        }
+        file.sync_all()?;
+    }
+    fault(Fault::CopyReadBack)?;
+    faults::after_copy_write(path);
+    let mut file = open_regular(path, VaultError::Io(io::ErrorKind::InvalidData))?;
+    let mut back = Vec::with_capacity(bytes.len());
+    (&mut file)
+        .take(bytes.len() as u64 + 1)
+        .read_to_end(&mut back)?;
+    if back != bytes {
+        return Err(VaultError::Io(io::ErrorKind::InvalidData));
+    }
+    Ok(())
+}
+
+/// Vero se `path` ha esattamente i permessi `mode` (i bit 0o777), senza seguire i
+/// collegamenti. Su exFAT e FAT32 il sistema li ignora senza errori (design della beta, §4.9).
+/// Non è mai un errore: se i permessi non si leggono, conta come non applicati. Su Windows i
+/// permessi Unix non ci sono, ed è sempre vero.
+pub(crate) fn has_mode(path: &Path, mode: u32) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::symlink_metadata(path).is_ok_and(|m| m.permissions().mode() & 0o777 == mode)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+        true
+    }
 }
 
 /// `nonce_contenuto` del file su disco, oppure `None` se il file non c'è o è troppo corto.

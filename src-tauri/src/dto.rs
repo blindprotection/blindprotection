@@ -121,6 +121,9 @@ pub enum Warning {
     SaveFailed { code: &'static str },
     /// La configurazione dell'app non è stata scritta (§3.4).
     ConfigNotSaved,
+    /// Il disco non ha applicato i permessi privati alla cassaforte appena creata, per esempio
+    /// una chiavetta exFAT o FAT32 (design della beta, §4.9).
+    PermissionsNotApplied,
 }
 
 /// Esito di `vault_unlock`.
@@ -138,6 +141,22 @@ pub struct UnlockResult {
 pub struct CreateResult {
     pub vault_name: String,
     pub save: SaveReport,
+    /// Solo `PermissionsNotApplied`, se il disco non ha applicato i permessi privati.
+    pub warnings: Vec<Warning>,
+}
+
+/// Esito di `vault_save_copy` (design della beta, §4.4). Il nome, mai il percorso.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyResult {
+    /// Il nome della copia, senza `.bpvault`.
+    pub copy_name: String,
+    /// La cartella che contiene la copia ha confermato la scrittura.
+    pub confirmed: bool,
+    /// Il disco ha applicato i permessi privati: falso per esempio su exFAT e FAT32 (§4.9).
+    pub permissions_applied: bool,
+    /// Il salvataggio delle modifiche in sospeso fatto prima della copia, se c'erano.
+    pub save: Option<SaveReport>,
 }
 
 /// Esito di `vault_choose_location` e `vault_open_other`.

@@ -35,6 +35,14 @@ pub(crate) enum Fault {
     ParentDirSync = 1 << 10,
     /// Allocazione della memoria di lavoro di Argon2.
     ArgonMemory = 1 << 11,
+    /// Scrittura di un file nella cartella temporanea di una copia (design della beta, §4.3).
+    CopyWrite = 1 << 12,
+    /// Rilettura di un file appena scritto nella copia.
+    CopyReadBack = 1 << 13,
+    /// Sincronizzazione delle cartelle della copia prima del `rename`.
+    CopyDirSync = 1 << 14,
+    /// `rename` della cartella temporanea sulla destinazione della copia.
+    CopyRename = 1 << 15,
 }
 
 #[cfg(test)]
@@ -55,6 +63,30 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn in_the_race_window(hook: fn(&std::path::Path)) {
     RACE.with(|c| c.set(Some(hook)));
+}
+
+#[cfg(test)]
+thread_local! {
+    static AFTER_COPY_WRITE: std::cell::Cell<Option<fn(&std::path::Path)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Fa eseguire `hook` dopo la prossima scrittura di un file della copia, prima della sua
+/// rilettura: così un test riproduce una scrittura rovinata o un file cambiato in quell'istante.
+#[cfg(test)]
+pub(crate) fn after_the_copy_write(hook: fn(&std::path::Path)) {
+    AFTER_COPY_WRITE.with(|c| c.set(Some(hook)));
+}
+
+/// Punto tra la scrittura di un file della copia e la sua rilettura. Nel codice di
+/// produzione non fa nulla.
+pub(crate) fn after_copy_write(path: &std::path::Path) {
+    #[cfg(test)]
+    if let Some(hook) = AFTER_COPY_WRITE.with(std::cell::Cell::take) {
+        hook(path);
+    }
+    #[cfg(not(test))]
+    let _ = path;
 }
 
 /// Punto tra il controllo di un percorso e la sua apertura. Nel codice di produzione non

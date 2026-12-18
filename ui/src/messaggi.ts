@@ -46,6 +46,8 @@ const ERRORS: Record<string, string> = {
   AttachmentMissing: "Un allegato di questa voce manca dalla cartella della cassaforte.",
   AttachmentCorrupted: "Un allegato di questa voce è danneggiato.",
   Invalid: "Alcuni campi non vanno bene: correggili e riprova.",
+  UnsavedChanges: "Ci sono modifiche non ancora salvate: la copia non è stata fatta. Riprova.",
+  CopyInsideVault: "La copia non può stare dentro la cassaforte: scegli un'altra cartella.",
 };
 
 export function errorMessage(code: string): string {
@@ -114,6 +116,28 @@ export function lockSaveText(save: LockSave): string | null {
     case "failed":
       return `Prima di bloccare non sono riuscito a salvare le ultime modifiche, che sono andate perse. ${errorMessage(save.code)}`;
   }
+}
+
+// --- Copia di sicurezza (design della beta, §4.2) ---
+
+/** Gli errori della copia: il nome che esiste già non è quello di una cassaforte. */
+export function copyErrorMessage(code: string): string {
+  if (code === "AlreadyExists") return "Esiste già qualcosa con questo nome: scegli un altro nome.";
+  return errorMessage(code);
+}
+
+export const COPY_SAVING = "Sto salvando la copia…";
+
+export function copySavedText(name: string): string {
+  return `Copia salvata: «${name}». Si apre con la password attuale. Tienila su un disco esterno o su una chiavetta: una copia su questo Mac non lo protegge se si rompe.`;
+}
+
+export const COPY_NOT_CONFIRMED =
+  "La copia è scritta, ma il disco non ha confermato la scrittura. Prima di staccarlo, espellilo dal Finder.";
+
+/** Su exFAT e FAT32, per la copia o per la cassaforte appena creata (§4.9). */
+export function permissionsText(what: "copia" | "cassaforte"): string {
+  return `Su questo disco i permessi dei file non si applicano: chi usa questo Mac con un altro account può vedere e cancellare i file della ${what}, che restano cifrati.`;
 }
 
 export const CONFIG_NOT_SAVED =

@@ -13,6 +13,7 @@ pub const COMMANDS: &[&str] = &[
     "vault_unlock",
     "vault_accept_older",
     "vault_lock",
+    "vault_save_copy",
     "entry_list",
     "entry_get",
     "entry_add",

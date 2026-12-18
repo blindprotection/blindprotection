@@ -62,7 +62,8 @@ export type Warning =
   | { kind: "missingAttachments"; count: number }
   | { kind: "saveNotConfirmed" }
   | { kind: "saveFailed"; code: string }
-  | { kind: "configNotSaved" };
+  | { kind: "configNotSaved" }
+  | { kind: "permissionsNotApplied" };
 
 export interface UnlockResult {
   vaultName: string;
@@ -73,6 +74,20 @@ export interface UnlockResult {
 export interface CreateResult {
   vaultName: string;
   save: SaveReport;
+  /** Solo `permissionsNotApplied`, se il disco non ha applicato i permessi privati. */
+  warnings: Warning[];
+}
+
+/** Esito di "Salva una copia" (design della beta, §4.4): il nome, mai il percorso. */
+export interface CopyResult {
+  /** Il nome della copia, senza `.bpvault`. */
+  copyName: string;
+  /** La cartella che contiene la copia ha confermato la scrittura. */
+  confirmed: boolean;
+  /** Falso su un disco senza permessi Unix, per esempio una chiavetta exFAT o FAT32. */
+  permissionsApplied: boolean;
+  /** Il salvataggio delle modifiche in sospeso fatto prima della copia, se c'erano. */
+  save: SaveReport | null;
 }
 
 export interface ChosenVault {
@@ -131,6 +146,9 @@ export const api = {
   unlock: (password: string) => invoke<UnlockResult>("vault_unlock", { password }),
   acceptOlder: () => invoke<boolean>("vault_accept_older"),
   lock: () => invoke<void>("vault_lock"),
+  /** `null` se nella finestra di sistema si annulla. */
+  saveCopy: (suggestedName: string) =>
+    invoke<CopyResult | null>("vault_save_copy", { suggestedName }),
   entryList: () => invoke<EntryRow[]>("entry_list"),
   entryGet: (id: string) => invoke<EntryDetail>("entry_get", { id }),
   entryAdd: (kind: number, fields: FieldInput[]) =>

@@ -32,6 +32,9 @@ pub(crate) const MAX_ATTACHMENT_LEN: usize = 64 * 1024 * 1024;
 const MIN_BODY_LEN: usize = 4096;
 const EXTENSION: &str = "bpatt";
 const TMP_EXTENSION: &str = "tmp";
+/// Inizio dei file "._" che macOS crea per gli attributi estesi sui dischi senza quegli
+/// attributi, come exFAT e FAT32 (design della beta, §4.9). Non sono mai della cassaforte.
+pub(crate) const APPLE_DOUBLE_PREFIX: &str = "._";
 
 /// 1° gennaio 2000 00:00:00 UTC: data di modifica e di accesso di ogni `.bpatt` (§7.2).
 pub(crate) fn constant_file_time() -> SystemTime {
@@ -328,6 +331,21 @@ pub(crate) fn read(
     Ok(SecretBytes::from_zeroizing(buffer))
 }
 
+/// Legge così com'è, cifrato, il file di un allegato, con gli stessi controlli di [`read`]
+/// sul file: regolare, in una cartella `allegati/` vera, entro la dimensione massima. Non lo
+/// decifra: lo controlla chi lo usa (la copia, design della beta §4.3).
+pub(crate) fn read_raw(vault_dir: &Path, id: &[u8; 16]) -> Result<Vec<u8>, VaultError> {
+    let corrupted = VaultError::AttachmentCorrupted;
+    if !dir_exists(vault_dir)? {
+        return Err(VaultError::AttachmentMissing);
+    }
+    let max = HEADER_LEN + max_body_len() + TAG_LEN;
+    match storage::read_capped(&path_of(vault_dir, id), max, corrupted, corrupted) {
+        Err(VaultError::Io(io::ErrorKind::NotFound)) => Err(VaultError::AttachmentMissing),
+        other => other,
+    }
+}
+
 /// Contenuto di `allegati/`: id dei `.bpatt` e dei `.tmp` con nome valido.
 pub(crate) struct DirListing {
     pub(crate) attachments: Vec<[u8; 16]>,
@@ -347,6 +365,11 @@ pub(crate) fn list(vault_dir: &Path) -> Result<DirListing, VaultError> {
         let entry = entry?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
+        // I file "._" (§4.9 del design della beta) non sono allegati, orfani né temporanei,
+        // anche quando dopo "._" c'è il nome di un allegato: non si contano e non si cancellano.
+        if name.starts_with(APPLE_DOUBLE_PREFIX) {
+            continue;
+        }
         if let Some(id) = id_from_file_name(name, EXTENSION) {
             listing.attachments.push(id);
         } else if id_from_file_name(name, TMP_EXTENSION).is_some() {

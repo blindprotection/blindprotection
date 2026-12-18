@@ -1,6 +1,6 @@
 # Design: la beta per Mac
 
-Stato: **APPROVATO** (revisione 5, 18 dicembre 2026). La revisione 0, proposta il 17 dicembre, è approvata con le dieci decisioni del §3 e con le dipendenze del §1.11. La revisione 1 aggiunge le tre richieste fatte con l'approvazione: la pagina della beta in due livelli, le segnalazioni senza account GitHub (§1.8) e la voce "Informazioni" (§2.8).
+Stato: **APPROVATO** (revisione 5, 18 dicembre 2026). La revisione 6, una correzione del §4.9 trovata con la pull request del punto 3, è in attesa di approvazione. La revisione 0, proposta il 17 dicembre, è approvata con le dieci decisioni del §3 e con le dipendenze del §1.11. La revisione 1 aggiunge le tre richieste fatte con l'approvazione: la pagina della beta in due livelli, le segnalazioni senza account GitHub (§1.8) e la voce "Informazioni" (§2.8).
 
 Copre i quattro punti della beta. I punti 3 e 4 (§4–§6) arrivano con la revisione 5, approvata con le dodici decisioni del §6 e con l'aggiunta sulle chiavette exFAT e FAT32 (§4.9).
 
@@ -535,12 +535,17 @@ Le chiavette sono quasi tutte exFAT o FAT32, che non hanno i permessi Unix. Prov
      - la creazione, con `permissions_applied()` falso;
      - salvataggi, un allegato e "._" creati con `xattr`, anche senza il loro file;
      - `save_copy` su un'altra cartella dell'immagine, con `permissions_applied` falso;
-     - la copia che si apre con la stessa password, con gli stessi allegati e senza i "._";
+     - la copia che si apre con la stessa password, con gli stessi allegati e senza i "._" della cassaforte; quelli che il sistema crea per i file nuovi della copia ci sono, ognuno accanto al suo file (revisione 6);
+     - una copia che si ferma a metà: la cartella temporanea sparisce del tutto, con i suoi "._" (revisione 6);
      - gli orfani a 0 nella cassaforte e nella copia;
      - il cambio della password e l'eliminazione delle versioni precedenti (§5.3), aggiunti con la pull request del punto 4.
 
    Il test lancia solo `hdiutil` e `xattr`, nessuna rete; bp-core non li usa fuori dai test.
 5. **Da verificare con l'app vera:** se l'app scaricata, che macOS segue con l'attributo `com.apple.provenance`, fa comparire file "._" accanto a ogni file che scrive sulla chiavetta. La prova temporanea non lo poteva mostrare, perché il programma di test non arriva da un download.
+
+   **Trovato con la pull request del punto 3 (revisione 6).** macOS mette `com.apple.provenance` anche sui file creati dai programmi che un'app scaricata lancia, e la prova con le immagini disco era tra questi. Così ogni file e ogni cartella che bp-core crea su exFAT e FAT32 ha accanto il suo "._", anche nella copia: per esempio `._vault` e `._allegati`. Con l'app scaricata da GitHub succederà quasi certamente lo stesso; la prova a mano lo conferma.
+   - **Non cambia nulla in bp-core:** i "._" si ignorano già. Il sistema li rinomina e li cancella insieme al loro file, e `remove_dir_all` toglie anche quelli della cartella temporanea di una copia fallita.
+   - **Cambia la prova:** nella copia accetta i "._", purché ognuno stia accanto al suo file, e controlla che una copia fallita non lasci nulla.
 
 ---
 
@@ -702,3 +707,4 @@ Nessuna dipendenza nuova e nessuna primitiva crittografica nuova.
 | 3 | 18/12/2026 | Dalla prova del rilascio 0.1.0 su macOS 27.2.1: i testi delle finestre di macOS nella pagina della beta e il permesso per la cartella Documenti (§1.2, §1.6). |
 | 4 | 18/12/2026 | Modifica di una voce: i campi di elenco e di dettaglio si confrontano con il valore mostrato all'apertura del modulo, così un valore che il campo non sa mostrare resta com'è (§2.4, §2.5). |
 | 5 | 18/12/2026 | Punti 3 (backup cifrato e ripristino, §4) e 4 (cambio della password principale, §5), approvati con le dodici decisioni del §6. Aggiunta dell'approvazione: le chiavette exFAT e FAT32, provate con immagini disco, con i permessi che non sono mai un errore e i file "._" ignorati (§4.9, decisione 13). |
+| 6 | 18/12/2026 | Correzione trovata con la pull request del punto 3, in attesa di approvazione: con `com.apple.provenance` ogni file creato su exFAT e FAT32 ha il suo "._", anche nella copia. La prova del §4.9 li accetta accanto al loro file e controlla una copia fallita a metà. |

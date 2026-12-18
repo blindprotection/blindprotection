@@ -13,11 +13,11 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::autolock::LockReason;
 use crate::dto::{
-    AppStatus, ChosenVault, CreateResult, EntryDetail, EntryResult, EntryRow, FieldInput,
-    SaveReport, SecretInput, Text, UnlockResult,
+    AppStatus, ChosenVault, CopyResult, CreateResult, EntryDetail, EntryResult, EntryRow,
+    FieldInput, SaveReport, SecretInput, Text, UnlockResult,
 };
 use crate::errors::CommandError;
-use crate::session::{DEFAULT_VAULT_FILE_NAME, Shell};
+use crate::session::{DEFAULT_VAULT_FILE_NAME, Shell, copy_file_name};
 
 type ShellState<'a> = State<'a, Arc<Shell>>;
 type CommandResult<T> = Result<T, CommandError>;
@@ -96,6 +96,26 @@ pub fn vault_lock(shell: ShellState<'_>) {
     shell.lock(LockReason::Manual);
 }
 
+/// "Salva una copia" (design della beta, §4.4): la finestra di sistema con il nome proposto
+/// dall'interfaccia, poi la copia. La finestra si apre senza tenere la sessione: se nel
+/// frattempo la cassaforte si blocca, `Locked`. `None` se l'utente annulla.
+#[tauri::command]
+pub async fn vault_save_copy(
+    app: AppHandle,
+    shell: ShellState<'_>,
+    suggested_name: String,
+) -> CommandResult<Option<CopyResult>> {
+    let shell = Arc::clone(&shell);
+    blocking(move || {
+        shell.ensure_unlocked()?;
+        match pick_copy_location(&app, &copy_file_name(&suggested_name)) {
+            Some(path) => shell.save_copy(path).map(Some),
+            None => Ok(None),
+        }
+    })
+    .await
+}
+
 #[tauri::command]
 pub fn entry_list(shell: ShellState<'_>) -> CommandResult<Vec<EntryRow>> {
     shell.entry_list()
@@ -155,6 +175,20 @@ fn pick_create_location(app: &AppHandle) -> Option<PathBuf> {
     if let Ok(documents) = app.path().document_dir() {
         dialog = dialog.set_directory(documents);
     }
+    if let Some(window) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&window);
+    }
+    dialog.blocking_save_file()?.into_path().ok()
+}
+
+/// Senza una cartella di partenza: macOS propone l'ultima usata (design della beta, §4.2).
+fn pick_copy_location(app: &AppHandle, file_name: &str) -> Option<PathBuf> {
+    let mut dialog = app
+        .dialog()
+        .file()
+        .set_title("Dove salvare la copia")
+        .set_file_name(file_name)
+        .set_can_create_directories(true);
     if let Some(window) = app.get_webview_window("main") {
         dialog = dialog.set_parent(&window);
     }

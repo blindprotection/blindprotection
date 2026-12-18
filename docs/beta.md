@@ -38,13 +38,35 @@ L'app propone di salvare la cassaforte nella cartella Documenti. Quando apre una
 
 ## Fare una copia di sicurezza
 
-Finché l'app non ha un comando apposta:
+Una copia di sicurezza ti protegge se il Mac si rompe o lo perdi: tienila fuori dal Mac, per esempio su una chiavetta o su un disco esterno.
+
+**Dopo la 0.1.0,** con la cassaforte aperta:
+
+1. Scegli **Salva una copia**, in alto accanto ad "Aggiungi".
+2. Nella finestra scegli dove salvarla. Il nome proposto è quello della cassaforte con la data di oggi, per esempio "Blind Protection 2026-12-18", e puoi cambiarlo. L'app non sovrascrive mai niente: se il nome esiste già, scegline un altro.
+3. Quando l'app scrive "Copia salvata", la copia è pronta. Prima di staccare la chiavetta, espellila dal Finder.
+
+La copia è cifrata come l'originale e si apre con la password di adesso. Contiene le voci e gli allegati di quel momento, non le versioni precedenti che l'app tiene dentro la cassaforte.
+
+**Con la 0.1.0,** che non ha il pulsante:
 
 1. Chiudi Blind Protection, dal menu Blind Protection → Esci oppure con Cmd+Q.
 2. Nel Finder trova la cassaforte. È una cartella che finisce in `.bpvault`; se non hai cambiato il posto proposto, è "Blind Protection.bpvault" nella cartella Documenti.
-3. Copiala dove vuoi, per esempio su una chiavetta. La copia è cifrata come l'originale e si apre con la stessa password.
+3. Copiala dove vuoi, per esempio su una chiavetta.
 
-Per aprire la copia, nell'app scegli "Apri un'altra cassaforte" oppure "Apri una cassaforte esistente".
+### Sulle chiavette
+
+- **La prima volta che l'app salva su una chiavetta,** macOS potrebbe chiedere il permesso di accedere ai file di un volume rimovibile. Scegli **Consenti**: come per Documenti, l'app usa solo la copia.
+- **Le chiavette sono quasi tutte exFAT o FAT32,** due formati che non hanno i permessi dei file. La copia funziona lo stesso, e l'app lo segnala: chi usa il Mac con un altro account può vedere e cancellare i file della copia, che restano cifrati.
+- **Accanto ai file della copia compaiono file che iniziano con "._".** Li crea macOS su questi dischi: sono normali, e non vanno cancellati a mano.
+
+## Ripristinare una copia
+
+1. Con il Finder copia la copia dalla chiavetta al Mac, per esempio nella cartella Documenti. Così sulla chiavetta resta una copia di sicurezza: aperta lì, cambierebbe a ogni modifica.
+2. Nell'app scegli "Apri un'altra cassaforte", oppure "Apri una cassaforte esistente" se l'app non ne conosce nessuna, e scegli la cartella che hai copiato.
+3. Sullo stesso Mac la copia è di solito più vecchia dell'ultima versione aperta, e l'app lo segnala. Se l'hai rimessa tu, scegli **Ho rimesso io una copia**.
+
+**La copia e l'originale sono la stessa cassaforte.** Usane una sola e tieni l'altra come copia: se le modifichi tutte e due, l'app non può sapere quale delle due è la più recente.
 
 ## Aggiornare
 

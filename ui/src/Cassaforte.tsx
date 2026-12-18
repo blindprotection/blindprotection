@@ -1,11 +1,12 @@
 // La cassaforte aperta: barra in alto, avvisi, elenco con il dettaglio accanto, "Aggiungi voce"
-// (design fase 1, §6.3 e §6.4). Al blocco questo componente si smonta, e con lui spariscono
+// (design fase 1, §6.3 e §6.4) e "Salva una copia" (design della beta, §4.2). Al blocco questo componente si smonta, e con lui spariscono
 // righe, dettaglio, valori mostrati e moduli (§3.3, punto 5).
 
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import {
   api,
   commandError,
+  type CopyResult,
   type EntryResult,
   type EntryRow,
   type SaveReport,
@@ -15,7 +16,16 @@ import { AggiungiVoce } from "./AggiungiVoce";
 import { Dettaglio } from "./Dettaglio";
 import { Elenco } from "./Elenco";
 import { Icona } from "./Icone";
-import { CONFIG_NOT_SAVED, UNSAVED_CHANGE, errorMessage } from "./messaggi";
+import {
+  CONFIG_NOT_SAVED,
+  COPY_NOT_CONFIRMED,
+  COPY_SAVING,
+  UNSAVED_CHANGE,
+  copyErrorMessage,
+  copySavedText,
+  errorMessage,
+  permissionsText,
+} from "./messaggi";
 import type { EditGuard } from "./ModuloVoce";
 import type { FieldDef } from "./voci";
 
@@ -49,6 +59,16 @@ interface Copy {
   until: number;
 }
 
+type Backup = { kind: "saving" } | { kind: "done"; result: CopyResult };
+
+/** La data di oggi come AAAA-MM-GG, dall'orologio del computer: il Rust non sa il fuso orario
+ *  senza una dipendenza nuova (design della beta, §4.2). */
+function today(): string {
+  const d = new Date();
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+}
+
 export function Cassaforte({
   vaultName,
   initialEntries,
@@ -69,6 +89,10 @@ export function Cassaforte({
   const [banner, setBanner] = useState<Banner | null>(null);
   const [copy, setCopy] = useState<Copy | null>(null);
   const [returnFocus, setReturnFocus] = useState<string | null>(null);
+  const [backup, setBackup] = useState<Backup | null>(null);
+  // Cambia quando una modifica in corso si annulla: il dettaglio torna alla vista normale.
+  const [detailVersion, setDetailVersion] = useState(0);
+  const copyButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     headingRef.current?.focus();
@@ -154,6 +178,46 @@ export function Cassaforte({
     });
   }
 
+  /** "Salva una copia": con una modifica in corso, prima la conferma (§2.5), che la annulla. */
+  function startCopy() {
+    if (backup?.kind === "saving") return;
+    const guard = editGuard.current;
+    if (guard?.dirty()) {
+      guard.confirm(() => {
+        setDetailVersion((v) => v + 1);
+        copyButtonRef.current?.focus();
+        void saveCopy();
+      });
+    } else {
+      void saveCopy();
+    }
+  }
+
+  async function saveCopy() {
+    setBanner(null);
+    setBackup({ kind: "saving" });
+    try {
+      const result = await api.saveCopy(`${vaultName} ${today()}`);
+      if (result === null) {
+        setBackup(null);
+        return;
+      }
+      if (result.save) saved(result.save);
+      setBackup({ kind: "done", result });
+    } catch (err) {
+      setBackup(null);
+      const e = commandError(err);
+      if (e.code === "AlreadyExists" || e.code === "CopyInsideVault") {
+        setBanner({ text: copyErrorMessage(e.code) });
+      } else {
+        showError(err);
+      }
+    } finally {
+      // Dopo la finestra di sistema il fuoco torna al pulsante.
+      copyButtonRef.current?.focus();
+    }
+  }
+
   async function added(result: EntryResult) {
     setAdding(false);
     setBanner(null);
@@ -218,6 +282,14 @@ export function Cassaforte({
           <button type="button" className="primario" onClick={startAdd}>
             <Icona name="piu" /> Aggiungi
           </button>
+          <button
+            type="button"
+            ref={copyButtonRef}
+            onClick={startCopy}
+            aria-disabled={backup?.kind === "saving" || undefined}
+          >
+            <Icona name="copia" /> Salva una copia
+          </button>
           <button type="button" onClick={onLock} aria-keyshortcuts="Meta+L Control+L">
             <Icona name="lucchetto" /> Blocca
           </button>
@@ -225,6 +297,33 @@ export function Cassaforte({
       </header>
 
       <div className="avvisi">
+        <div role="status">
+          {backup?.kind === "saving" && <p className="riquadro info">{COPY_SAVING}</p>}
+          {backup?.kind === "done" && (
+            <div
+              className={
+                backup.result.confirmed && backup.result.permissionsApplied
+                  ? "riquadro info"
+                  : "riquadro avviso"
+              }
+            >
+              <p>{copySavedText(backup.result.copyName)}</p>
+              {!backup.result.confirmed && (
+                <p>
+                  <Icona name="avviso" /> {COPY_NOT_CONFIRMED}
+                </p>
+              )}
+              {!backup.result.permissionsApplied && (
+                <p>
+                  <Icona name="avviso" /> {permissionsText("copia")}
+                </p>
+              )}
+              <button type="button" className="piccolo" onClick={() => setBackup(null)}>
+                Ho capito
+              </button>
+            </div>
+          )}
+        </div>
         {banner && (
           <div className="riquadro errore" role="alert">
             <p>{banner.text}</p>
@@ -298,6 +397,20 @@ export function Cassaforte({
             </button>
           </div>
         )}
+        {warnings.some((w) => w.kind === "permissionsNotApplied") && (
+          <div className="riquadro avviso">
+            <p>
+              <Icona name="avviso" /> {permissionsText("cassaforte")}
+            </p>
+            <button
+              type="button"
+              className="piccolo"
+              onClick={() => dismiss("permissionsNotApplied")}
+            >
+              Ho capito
+            </button>
+          </div>
+        )}
         {warnings.some((w) => w.kind === "configNotSaved") && (
           <div className="riquadro avviso">
             <p>{CONFIG_NOT_SAVED}</p>
@@ -331,7 +444,7 @@ export function Cassaforte({
           />
           {selectedId ? (
             <Dettaglio
-              key={selectedId}
+              key={`${selectedId}:${detailVersion}`}
               id={selectedId}
               guard={editGuard}
               onClose={closeDetail}
