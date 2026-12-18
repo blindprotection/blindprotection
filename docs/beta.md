@@ -19,13 +19,22 @@ Blind Protection tiene password, documenti, polizze, IBAN e contatti di emergenz
 
 L'app non è registrata presso Apple, perché il programma per gli sviluppatori è a pagamento. Per questo, la prima volta macOS la blocca. Si sblocca una volta sola per ogni versione:
 
-1. Apri Blind Protection dalla cartella Applicazioni. macOS avvisa che non può verificarla: scegli **Fine**, non "Sposta nel Cestino".
+1. Apri Blind Protection dalla cartella Applicazioni. macOS avvisa: «Apple non è in grado di verificare che Blind Protection non contenga malware che potrebbero danneggiare il Mac o compromettere la tua privacy.» Scegli **Fine**, non "Sposta nel Cestino".
 2. Apri **Impostazioni di Sistema → Privacy e sicurezza** e scorri fino alla sezione **Sicurezza**.
 3. Accanto al messaggio su Blind Protection scegli **Apri comunque**. Il pulsante resta per circa un'ora dopo il primo tentativo: se non lo trovi, rifai il passo 1.
 4. Se te lo chiede, conferma con la password del Mac.
 5. Riapri Blind Protection e, alla domanda, scegli **Apri**.
 
 Fallo solo per questa app, scaricata da questa pagina. Non seguire guide che consigliano comandi del Terminale o di permettere l'apertura di qualsiasi app: spengono una protezione del Mac per tutte le app.
+
+## Il permesso per la cartella Documenti
+
+L'app propone di salvare la cassaforte nella cartella Documenti. Quando apre una cassaforte salvata lì, macOS chiede: «“Blind Protection” vorrebbe accedere ai file nella cartella Documenti.» Scegli **Consenti**.
+
+- **Il permesso vale per tutta la cartella Documenti,** perché macOS lo chiede per cartella.
+- **L'app apre solo la cassaforte,** non gli altri file della cartella.
+- **Se preferisci non dare il permesso,** salva la cassaforte in una cartella fuori da Documenti, Scrivania e Download, per esempio una cartella nuova dentro la tua cartella Inizio, quella con il tuo nome. Per spostare una cassaforte che hai già: chiudi l'app, sposta la cartella `.bpvault` nel Finder, poi riaprila con "Apri un'altra cassaforte".
+- **Il permesso si toglie** in Impostazioni di Sistema → Privacy e sicurezza → File e cartelle.
 
 ## Fare una copia di sicurezza
 
