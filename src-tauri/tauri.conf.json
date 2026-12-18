@@ -44,6 +44,10 @@
     "category": "Utility",
     "shortDescription": "Protegge i tuoi dati senza poterli vedere.",
     "license": "GPL-3.0-or-later",
+    "macOS": {
+      "signingIdentity": "-",
+      "minimumSystemVersion": "15.0"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
