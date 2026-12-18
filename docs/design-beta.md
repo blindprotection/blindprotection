@@ -1,6 +1,6 @@
 # Design: la beta per Mac
 
-Stato: **APPROVATO** (revisione 1, 18 dicembre 2026). La revisione 0, proposta il 17 dicembre, è approvata con le dieci decisioni del §3 e con le dipendenze del §1.11. La revisione 1 aggiunge le tre richieste fatte con l'approvazione: la pagina della beta in due livelli, le segnalazioni senza account GitHub (§1.8) e la voce "Informazioni" (§2.8).
+Stato: **APPROVATO** (revisione 2, 18 dicembre 2026). La revisione 0, proposta il 17 dicembre, è approvata con le dieci decisioni del §3 e con le dipendenze del §1.11. La revisione 1 aggiunge le tre richieste fatte con l'approvazione: la pagina della beta in due livelli, le segnalazioni senza account GitHub (§1.8) e la voce "Informazioni" (§2.8).
 
 Copre i punti 1 e 2 della beta; i punti 3 e 4 arriveranno come revisioni di questo documento.
 
@@ -129,7 +129,7 @@ Si ripete a ogni nuova versione. Le istruzioni non propongono mai `xattr`, `spct
 **Prima parte, per tutti.** Pochi passi semplici, senza nessun comando del Terminale, in quest'ordine:
 
 1. **Per chi è:** **per ora serve un Mac**, con macOS 15 o successivo, Apple Silicon o Intel. Windows arriverà più avanti.
-2. **Avvertenza:** è una versione di prova, quindi **tieni i dati importanti anche altrove**, per esempio dove li tenevi prima. Se dimentichi la password, nessuno può recuperarli.
+2. **Avvertenza,** con la stessa frase del README e della nota di ogni release (revisione 2): è una versione di prova. «Puoi provarla con dati veri, ma non come unica copia, e non ancora per i dati più importanti (per esempio le credenziali della banca o dell'email principale) finché il progetto non avrà avuto una verifica di sicurezza esterna.» Se dimentichi la password, nessuno può recuperarli.
 3. **Installare:**
    - si scarica il `.dmg` dalla pagina della release;
    - lo si apre e si trascina l'app in Applicazioni;
@@ -346,3 +346,4 @@ Le prime dieci sono approvate il 18 dicembre 2026; le ultime tre sono le aggiunt
 | --- | --- | --- |
 | 0 | 17/12/2026 | Proposta dei punti 1 (distribuzione sul Mac) e 2 (modifica di una voce). Approvata il 18/12/2026 con le dieci decisioni del §3 e le dipendenze del §1.11. |
 | 1 | 18/12/2026 | Aggiunte dell'approvazione: pagina della beta in due livelli, segnalazioni a chi ha invitato per chi non ha un account GitHub (§1.8), voce "Informazioni" con la versione (§2.8). |
+| 2 | 18/12/2026 | Avvertenza della beta: la stessa frase nel README, nella pagina della beta e nella nota di ogni release, al posto di "Non usarlo per dati reali" (§1.8). |

@@ -5,7 +5,7 @@ Blind Protection tiene password, documenti, polizze, IBAN e contatti di emergenz
 ## Prima di cominciare
 
 - **Per ora serve un Mac** con macOS 15 o successivo, con processore Apple (M1 e successivi) o Intel. La versione di macOS si legge nel menu Apple → Informazioni su questo Mac. La versione per Windows arriverà più avanti.
-- **È una versione di prova e può avere errori: tieni i dati importanti anche altrove**, per esempio dove li tenevi finora.
+- **È una versione di prova e può avere errori.** Puoi provarla con dati veri, ma non come unica copia, e non ancora per i dati più importanti (per esempio le credenziali della banca o dell'email principale) finché il progetto non avrà avuto una verifica di sicurezza esterna.
 - **La password non si recupera.** Se la dimentichi, nessuno, nemmeno chi sviluppa l'app, può aprire la cassaforte.
 
 ## Installare

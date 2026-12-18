@@ -3,7 +3,7 @@
 [![CI](https://github.com/blindprotection/blindprotection/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/blindprotection/blindprotection/actions/workflows/ci.yml)
 
 > [!WARNING]
-> **Stato del progetto: in sviluppo, non ancora verificato da un audit esterno. Non usarlo per dati reali.**
+> **Stato del progetto: in sviluppo, non ancora verificato da un audit esterno.** Puoi provarla con dati veri, ma non come unica copia, e non ancora per i dati più importanti (per esempio le credenziali della banca o dell'email principale) finché il progetto non avrà avuto una verifica di sicurezza esterna.
 >
 > Oggi esistono il nucleo crittografico (`bp-core`) e l'app per Mac, in beta ([come provarla](docs/beta.md)). Mancano ancora gli allegati, la copia di sicurezza dall'app e il cambio della password.
 
@@ -125,7 +125,7 @@ Il progetto è sviluppato con l'aiuto di Claude, l'assistente AI di Anthropic: p
 
 ## English summary
 
-> **Status: under development, not yet audited by an external party. Do not use it for real data.**
+> **Status: under development, not yet audited by an external party.** You can try it with real data, but not as your only copy, and not yet for your most important data (for example your bank or main email credentials) until the project has had an external security review.
 
 Blind Protection is an open-source app that protects personal data (passwords, documents, insurance policies, bank details, emergency contacts) without being able to see it: everything is encrypted on the user's device. A beta of the Mac app (macOS 15 or later) is available: see [docs/beta.md](docs/beta.md), in Italian. Attachments, backups from the app and password change are not there yet.
 
