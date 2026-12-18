@@ -914,3 +914,148 @@ fn creazione_non_permessa_con_una_cassaforte_aperta() {
     );
     assert_eq!(f.recorded.save_warnings.load(Ordering::Relaxed), 0);
 }
+
+// --- Copia di sicurezza (design della beta, §4.4) ---
+
+/// Le voci di una copia, aperta direttamente con bp-core.
+fn entries_in_copy(dir: &Path) -> usize {
+    let vault = match bp_core::unlock(dir, &Password::new(PASSWORD.to_owned())) {
+        Ok(v) => v,
+        Err(err) => panic!("copia non aperta: {err:?}"),
+    };
+    match Entries::from_records(vault.records()) {
+        Ok(entries) => entries.iter().count(),
+        Err(err) => panic!("voci della copia non lette: {err:?}"),
+    }
+}
+
+#[test]
+fn copia_con_estensione_aggiunta_e_mai_sovrascritta() {
+    let f = Fixture::new("copia");
+    assert!(f.create().warnings.is_empty());
+    f.add_password_entry();
+    let result = f.shell.save_copy(f.dir.path().join("Famiglia 2026-12-18"));
+    assert_eq!(
+        result,
+        Ok(CopyResult {
+            copy_name: "Famiglia 2026-12-18".to_owned(),
+            confirmed: true,
+            permissions_applied: true,
+            save: None,
+        })
+    );
+    let copy = f.dir.path().join("Famiglia 2026-12-18.bpvault");
+    assert_eq!(entries_in_copy(&copy), 1);
+    // Lo stesso nome, anche dopo "Sostituisci" nella finestra: mai sovrascritto.
+    assert_eq!(
+        code(
+            f.shell
+                .save_copy(f.dir.path().join("Famiglia 2026-12-18.bpvault"))
+        ),
+        "AlreadyExists"
+    );
+    assert_eq!(
+        code(f.shell.save_copy(f.vault_dir().join("Dentro"))),
+        "CopyInsideVault"
+    );
+    // La cassaforte aperta resta quella di prima, e la copia non è la cassaforte nota.
+    assert_eq!(f.shell.entry_list().map(|r| r.len()), Ok(1));
+    f.shell.lock(LockReason::Manual);
+    assert_eq!(f.shell.app_status().vault_name.as_deref(), Some("Famiglia"));
+}
+
+#[cfg(unix)]
+#[test]
+fn copia_con_modifiche_non_salvate_le_salva_prima() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new("copia-non-salvata");
+    f.create();
+    let dir = f.vault_dir();
+    let set_mode = |mode: u32| {
+        assert!(std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).is_ok());
+    };
+    set_mode(0o555);
+    let result = f.shell.entry_add(
+        EntryKind::EmergencyContact.code(),
+        vec![field(FieldKey::Title, "Giulia")],
+    );
+    set_mode(0o755);
+    assert!(result.is_err_and(|e| e.unsaved));
+    let result = match f.shell.save_copy(f.dir.path().join("Copia")) {
+        Ok(r) => r,
+        Err(err) => panic!("copia non riuscita: {err:?}"),
+    };
+    assert_eq!(
+        result.save,
+        Some(SaveReport {
+            confirmed: true,
+            config_saved: true
+        })
+    );
+    // La voce è nella copia: prima della copia il guscio l'ha salvata.
+    assert_eq!(entries_in_copy(&f.dir.path().join("Copia.bpvault")), 1);
+    // E il blocco non ha più nulla da salvare.
+    f.shell.lock(LockReason::Manual);
+    assert_eq!(
+        f.locked_events(),
+        vec![VaultLocked {
+            reason: LockReason::Manual,
+            save: LockSave::Clean
+        }]
+    );
+}
+
+#[test]
+fn copia_con_la_cassaforte_bloccata() {
+    let f = Fixture::new("copia-bloccata");
+    f.create();
+    f.shell.lock(LockReason::Manual);
+    assert_eq!(code(f.shell.ensure_unlocked()), "Locked");
+    assert_eq!(
+        code(f.shell.save_copy(f.dir.path().join("Copia"))),
+        "Locked"
+    );
+
+    // Bloccata per inattività mentre la finestra di sistema era aperta.
+    f.unlock();
+    assert_eq!(f.shell.ensure_unlocked(), Ok(()));
+    f.clock.advance(Duration::from_secs(301));
+    assert_eq!(
+        code(f.shell.save_copy(f.dir.path().join("Copia"))),
+        "Locked"
+    );
+    assert!(!f.dir.path().join("Copia.bpvault").exists());
+}
+
+#[test]
+fn nome_proposto_per_la_copia() {
+    assert_eq!(
+        copy_file_name("Famiglia 2026-12-18"),
+        "Famiglia 2026-12-18.bpvault"
+    );
+    assert_eq!(copy_file_name("../a/b\\c:d\n"), "abcd.bpvault");
+    assert_eq!(copy_file_name("  .nascosta  "), "nascosta.bpvault");
+    assert_eq!(copy_file_name(""), "Copia della cassaforte.bpvault");
+    assert_eq!(copy_file_name("///"), "Copia della cassaforte.bpvault");
+    let lungo = copy_file_name(&"è".repeat(500));
+    assert_eq!(lungo.chars().count(), 120 + ".bpvault".len());
+}
+
+#[test]
+fn risultati_della_copia_in_json() {
+    let result = CopyResult {
+        copy_name: "Famiglia 2026-12-18".to_owned(),
+        confirmed: false,
+        permissions_applied: false,
+        save: None,
+    };
+    assert_eq!(
+        json(&result),
+        r#"{"copyName":"Famiglia 2026-12-18","confirmed":false,"permissionsApplied":false,"save":null}"#
+    );
+    assert_eq!(
+        json(&Warning::PermissionsNotApplied),
+        r#"{"kind":"permissionsNotApplied"}"#
+    );
+}

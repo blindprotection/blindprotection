@@ -14,6 +14,7 @@
     "allow-vault-unlock",
     "allow-vault-accept-older",
     "allow-vault-lock",
+    "allow-vault-save-copy",
     "allow-entry-list",
     "allow-entry-get",
     "allow-entry-add",

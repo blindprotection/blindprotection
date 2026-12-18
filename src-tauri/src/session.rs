@@ -24,8 +24,9 @@ use crate::clipboard::{CLEAR_AFTER, ClipboardAccess};
 use crate::clock::Clock;
 use crate::config::ConfigStore;
 use crate::dto::{
-    AppStatus, ChosenVault, CreateResult, EntryDetail, EntryResult, EntryRow, FieldInput, LockSave,
-    SaveReport, SecretInput, Text, UnlockResult, VaultLocked, Warning, bytes_to_hex, id_from_hex,
+    AppStatus, ChosenVault, CopyResult, CreateResult, EntryDetail, EntryResult, EntryRow,
+    FieldInput, LockSave, SaveReport, SecretInput, Text, UnlockResult, VaultLocked, Warning,
+    bytes_to_hex, id_from_hex,
 };
 use crate::errors::CommandError;
 
@@ -33,6 +34,10 @@ use crate::errors::CommandError;
 pub const VAULT_EXTENSION: &str = "bpvault";
 /// Nome proposto per una cassaforte nuova (§6.1).
 pub const DEFAULT_VAULT_FILE_NAME: &str = "Blind Protection.bpvault";
+/// Nome proposto per una copia, se l'interfaccia non ne propone uno valido.
+const DEFAULT_COPY_NAME: &str = "Copia della cassaforte";
+/// Lunghezza massima, in caratteri, del nome proposto per una copia.
+const MAX_COPY_NAME_CHARS: usize = 120;
 
 /// Avvisi del guscio all'interfaccia (`vault-locked`, `save-warning`, §2.4).
 pub trait Notifier: Send + Sync {
@@ -300,6 +305,13 @@ impl Shell {
         check_password_rules(&password)?;
         let (vault, outcome) = bp_core::create(&dir, &password, self.kdf)?;
         drop(password);
+        // Su exFAT e FAT32 i permessi non si applicano: lo dice un avviso, non un errore
+        // (design della beta, §4.9).
+        let warnings = if vault.permissions_applied() {
+            Vec::new()
+        } else {
+            vec![Warning::PermissionsNotApplied]
+        };
 
         let timeout = lock_timeout(self.config().get().lock_minutes);
         let session = Session::new(
@@ -328,6 +340,7 @@ impl Shell {
         Ok(CreateResult {
             vault_name,
             save: SaveReport::new(outcome, config_saved),
+            warnings,
         })
     }
 
@@ -467,6 +480,37 @@ impl Shell {
 
         // 4. L'evento per l'interfaccia.
         self.notifier.vault_locked(&VaultLocked { reason, save });
+    }
+
+    /// Controlla che la cassaforte sia aperta prima di aprire una finestra di sistema: è
+    /// un'azione dell'utente, e il tempo del blocco riparte.
+    pub fn ensure_unlocked(&self) -> Result<(), CommandError> {
+        self.with_session(true, |_, _| Ok(()))
+    }
+
+    /// "Salva una copia" (design della beta, §4.4): salva una copia della cassaforte aperta in
+    /// `path`, scelto con la finestra di sistema, con l'estensione `.bpvault` se manca. Con
+    /// modifiche non salvate prima le salva: la copia è la versione su disco. Non sovrascrive
+    /// mai: un nome che esiste dà `AlreadyExists`, anche se nella finestra si è scelto
+    /// "Sostituisci".
+    pub fn save_copy(&self, path: PathBuf) -> Result<CopyResult, CommandError> {
+        let path = with_vault_extension(path)?;
+        let copy_name = vault_name(&path);
+        self.with_session(true, |s, shell| {
+            let save = if s.unsaved {
+                let outcome = s.commit().map_err(CommandError::with_unsaved)?;
+                Some(shell.after_save(s, outcome))
+            } else {
+                None
+            };
+            let report = s.vault.save_copy(&path)?;
+            Ok(CopyResult {
+                copy_name,
+                confirmed: report.outcome == SaveOutcome::Saved,
+                permissions_applied: report.permissions_applied,
+                save,
+            })
+        })
     }
 
     /// Il controllo periodico del thread del guscio: gli appunti scaduti ogni volta, il
@@ -679,6 +723,24 @@ pub fn vault_name(path: &Path) -> String {
     } else {
         name.to_owned()
     }
+}
+
+/// Il nome da proporre nella finestra di sistema per una copia (design della beta, §4.2): quello
+/// scritto dall'interfaccia, con la data, senza barre né caratteri di controllo, al massimo
+/// 120 caratteri, con `.bpvault`. È solo una proposta: il nome vero è quello scelto.
+pub fn copy_file_name(suggested: &str) -> String {
+    let clean: String = suggested
+        .chars()
+        .filter(|c| !matches!(c, '/' | '\\' | ':') && !c.is_control())
+        .take(MAX_COPY_NAME_CHARS)
+        .collect();
+    let name = clean.trim().trim_start_matches('.').trim();
+    let name = if name.is_empty() {
+        DEFAULT_COPY_NAME
+    } else {
+        name
+    };
+    format!("{name}.{VAULT_EXTENSION}")
 }
 
 /// La cartella con l'estensione `.bpvault`, aggiunta se manca.

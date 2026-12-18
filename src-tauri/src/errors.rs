@@ -79,6 +79,8 @@ pub const fn vault_error_code(err: VaultError) -> &'static str {
         VaultError::ReopenRequired => "ReopenRequired",
         VaultError::TooLarge => "TooLarge",
         VaultError::Rng => "Rng",
+        VaultError::UnsavedChanges => "UnsavedChanges",
+        VaultError::CopyInsideVault => "CopyInsideVault",
         _ => "Unknown",
     }
 }

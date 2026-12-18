@@ -239,11 +239,10 @@ export default function App() {
         <CreaCassaforte
           onCreated={(result) => {
             setSaveWarning(!result.save.confirmed);
-            openVault(
-              result.vaultName,
-              [],
-              result.save.configSaved ? [] : [{ kind: "configNotSaved" }],
-            );
+            openVault(result.vaultName, [], [
+              ...result.warnings,
+              ...(result.save.configSaved ? [] : [{ kind: "configNotSaved" } as const]),
+            ]);
           }}
           onVaultChosen={vaultChosen}
         />

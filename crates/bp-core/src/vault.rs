@@ -11,7 +11,8 @@ use zeroize::Zeroizing;
 use crate::attachments;
 use crate::crypto::{self, KEY_LEN, SecretKey, TAG_LEN};
 use crate::error::VaultError;
-use crate::format::{self, HEADER_LEN, Header, PasswordSlot, Slot};
+use crate::faults::{Fault, fault};
+use crate::format::{self, CONTENT_NONCE_OFFSET, HEADER_LEN, Header, PasswordSlot, Slot};
 use crate::kdf::{self, KdfParams};
 use crate::payload::{AttachmentEntry, Payload, Tombstone};
 use crate::secret::{Password, SecretBytes};
@@ -52,6 +53,18 @@ pub enum SaveOutcome {
     /// improvviso potrebbe riportare alla versione precedente. L'interfaccia lo mostra come
     /// avviso; il salvataggio successivo completa le copie.
     SavedNotSynced,
+}
+
+/// Esito di [`UnlockedVault::save_copy`] (design della beta, §4.3).
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CopyReport {
+    /// `SavedNotSynced` se la cartella che contiene la copia non ha confermato il `rename`.
+    pub outcome: SaveOutcome,
+    /// Falso se il disco non ha applicato i permessi 0700 e 0600, per esempio una chiavetta
+    /// exFAT o FAT32: chi usa il computer con un altro account può vedere i file della copia,
+    /// che restano cifrati (design della beta, §4.9). Non è mai un errore.
+    pub permissions_applied: bool,
 }
 
 impl fmt::Debug for UnlockedVault {
@@ -159,17 +172,10 @@ pub fn create(
     if dir.file_name().is_none() {
         return Err(VaultError::Io(io::ErrorKind::InvalidInput));
     }
-    let parent = match dir.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    };
+    let parent = parent_of(dir);
     // Il nome temporaneo non contiene quello della cassaforte: un nome lungo fino al
     // massimo del file system (255 byte) resta valido.
-    let suffix: String = crypto::random_array::<8>()?
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let staging = parent.join(format!(".bpv-creazione-{suffix}"));
+    let staging = parent.join(format!(".bpv-creazione-{}", random_suffix()?));
 
     storage::create_vault_dir(&staging)?;
     let (header, dek, payload) = match build_vault(&staging, password, params) {
@@ -259,27 +265,7 @@ pub fn unlock(dir: &Path, password: &Password) -> Result<UnlockedVault, VaultErr
     }
 
     let dek = open_password_slot(&header.vault_id, header.password_slot()?, password)?;
-
-    let header_bytes = file.get(..HEADER_LEN).ok_or(VaultError::Corrupted)?;
-    let body = file.get(HEADER_LEN..).ok_or(VaultError::Corrupted)?;
-    let split = body
-        .len()
-        .checked_sub(TAG_LEN)
-        .ok_or(VaultError::Corrupted)?;
-    let (ciphertext, tag) = body.split_at(split);
-    let tag: [u8; TAG_LEN] = tag.try_into().map_err(|_| VaultError::Corrupted)?;
-
-    // Si decifra direttamente in un buffer azzerabile di capacità esatta.
-    let mut plain = Zeroizing::new(ciphertext.to_vec());
-    crypto::open_in_place(
-        &dek,
-        &header.content_nonce,
-        header_bytes,
-        &mut plain[..],
-        &tag,
-    )
-    .map_err(|_| VaultError::Corrupted)?;
-    let payload = Payload::parse(&plain)?;
+    let payload = decrypt_content(&file, &header, &dek)?;
 
     // Un `.tmp` in `allegati/` non è mai diventato un allegato (design §7.4): si toglie.
     if let Ok(listing) = attachments::list(dir) {
@@ -298,6 +284,47 @@ pub fn unlock(dir: &Path, password: &Password) -> Result<UnlockedVault, VaultErr
         dirty: false,
         unsynced: false,
     })
+}
+
+/// Decifra e legge il contenuto di un file `vault` di cui `header` è l'intestazione già letta.
+/// `Corrupted` se non è autentico con la chiave dati `dek`.
+fn decrypt_content(file: &[u8], header: &Header, dek: &SecretKey) -> Result<Payload, VaultError> {
+    let header_bytes = file.get(..HEADER_LEN).ok_or(VaultError::Corrupted)?;
+    let body = file.get(HEADER_LEN..).ok_or(VaultError::Corrupted)?;
+    let split = body
+        .len()
+        .checked_sub(TAG_LEN)
+        .ok_or(VaultError::Corrupted)?;
+    let (ciphertext, tag) = body.split_at(split);
+    let tag: [u8; TAG_LEN] = tag.try_into().map_err(|_| VaultError::Corrupted)?;
+
+    // Si decifra direttamente in un buffer azzerabile di capacità esatta.
+    let mut plain = Zeroizing::new(ciphertext.to_vec());
+    crypto::open_in_place(
+        dek,
+        &header.content_nonce,
+        header_bytes,
+        &mut plain[..],
+        &tag,
+    )
+    .map_err(|_| VaultError::Corrupted)?;
+    Payload::parse(&plain)
+}
+
+/// La cartella che contiene `path`: `.` per un nome senza cartella.
+fn parent_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    }
+}
+
+/// 16 cifre esadecimali casuali, per i nomi delle cartelle temporanee.
+fn random_suffix() -> Result<String, VaultError> {
+    Ok(crypto::random_array::<8>()?
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 /// Identificativo di un allegato: 16 byte casuali. Non è un segreto (è il nome del file).
@@ -677,6 +704,150 @@ impl UnlockedVault {
             .iter()
             .filter(|id| !known.contains(*id))
             .count())
+    }
+
+    /// Salva una copia della cassaforte in `dest`, che non deve esistere: `vault` e gli
+    /// allegati dell'indice così come sono su disco, cifrati (design della beta, §4.3). La
+    /// copia si apre con la stessa password e ha la stessa generazione. Non ci vanno le
+    /// versioni precedenti, gli allegati rimossi in attesa di eliminazione, gli orfani,
+    /// `.lock` e i file "._".
+    ///
+    /// La copia si costruisce in una cartella temporanea nascosta accanto a `dest`
+    /// (`.bpv-copia-<casuale>`): `vault` si controlla con la chiave dati della cassaforte
+    /// aperta, ogni allegato con la sua chiave, e ogni file si scrive, si porta su disco e si
+    /// rilegge byte per byte. Poi un solo `rename` la mette al suo posto, e si sincronizza la
+    /// cartella che la contiene: se questo non riesce, `SavedNotSynced`. La cassaforte aperta
+    /// non cambia: niente salvataggio, niente rotazione, niente generazione nuova.
+    ///
+    /// I permessi si chiedono solo creando cartelle e file, e alla fine si rileggono: su un
+    /// disco che non li applica, `permissions_applied` è falso, ma non è un errore (§4.9).
+    ///
+    /// # Errors
+    /// `ReopenRequired`; `UnsavedChanges` se ci sono modifiche non ancora salvate;
+    /// `AlreadyExists` se `dest` esiste, anche come cartella vuota o come collegamento;
+    /// `Io(NotFound)` se la cartella che la conterrebbe non esiste; `CopyInsideVault` se,
+    /// risolti i collegamenti, quella cartella sta nella cassaforte; `ModifiedOnDisk`;
+    /// `Corrupted` se `vault` non è autentico o non è quello aperto; `AttachmentMissing`,
+    /// `AttachmentCorrupted`; `Io(InvalidData)` se un file scritto si rilegge diverso; `Io`,
+    /// `Rng`. Con un errore la cartella temporanea si toglie e `dest` non esiste.
+    pub fn save_copy(&mut self, dest: &Path) -> Result<CopyReport, VaultError> {
+        if self.needs_reopen {
+            return Err(VaultError::ReopenRequired);
+        }
+        if self.dirty {
+            return Err(VaultError::UnsavedChanges);
+        }
+        match fs::symlink_metadata(dest) {
+            Ok(_) => return Err(VaultError::AlreadyExists),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        if dest.file_name().is_none() {
+            return Err(VaultError::Io(io::ErrorKind::InvalidInput));
+        }
+        let parent = parent_of(dest);
+        // Risolti i collegamenti, la copia non deve finire tra i file della cassaforte.
+        if fs::canonicalize(parent)?.starts_with(fs::canonicalize(&self.dir)?) {
+            return Err(VaultError::CopyInsideVault);
+        }
+        self.ensure_not_modified()?;
+
+        // Come per la creazione, il nome temporaneo non contiene quello della copia.
+        let staging = parent.join(format!(".bpv-copia-{}", random_suffix()?));
+        storage::create_vault_dir(&staging)?;
+        let permissions_applied = match self.fill_copy(&staging) {
+            Ok(applied) => applied,
+            Err(e) => {
+                // La cartella temporanea l'abbiamo creata noi: si toglie, con i file "._"
+                // che il sistema ci avesse messo.
+                let _ = fs::remove_dir_all(&staging);
+                return Err(e);
+            }
+        };
+        if let Err(e) = fault(Fault::CopyRename).and_then(|()| fs::rename(&staging, dest)) {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(match e.kind() {
+                io::ErrorKind::AlreadyExists
+                | io::ErrorKind::DirectoryNotEmpty
+                | io::ErrorKind::NotADirectory => VaultError::AlreadyExists,
+                kind => VaultError::Io(kind),
+            });
+        }
+        let outcome = if storage::sync_parent(parent).is_ok() {
+            SaveOutcome::Saved
+        } else {
+            SaveOutcome::SavedNotSynced
+        };
+        Ok(CopyReport {
+            outcome,
+            permissions_applied,
+        })
+    }
+
+    /// Passi 5–7 e 10 di [`Self::save_copy`] nella cartella temporanea `staging`, che ha
+    /// già `allegati/`. Restituisce se i permessi sono applicati.
+    fn fill_copy(&self, staging: &Path) -> Result<bool, VaultError> {
+        let file = storage::read_vault_file(&self.dir)?;
+        self.check_own_vault_file(&file)?;
+        let vault_copy = staging.join(storage::VAULT_FILE);
+        storage::write_verified(&vault_copy, &file, None)?;
+        drop(file);
+        let attachments_copy = attachments::dir_of(staging);
+        let mut applied = storage::has_mode(staging, 0o700)
+            && storage::has_mode(&attachments_copy, 0o700)
+            && storage::has_mode(&vault_copy, 0o600);
+
+        let time = attachments::constant_file_time();
+        for entry in &self.payload.attachments {
+            let bytes = attachments::read_raw(&self.dir, &entry.id)?;
+            let path = attachments::path_of(staging, &entry.id);
+            storage::write_verified(&path, &bytes, Some(time))?;
+            // La copia si legge con la chiave dell'allegato, con tutti i controlli di una
+            // lettura vera; i dati decifrati si azzerano subito.
+            attachments::read(
+                staging,
+                &self.header.vault_id,
+                &entry.id,
+                &entry.key,
+                entry.size,
+            )?;
+            applied &= storage::has_mode(&path, 0o600);
+        }
+
+        fault(Fault::CopyDirSync)?;
+        storage::sync_dir(&attachments_copy)?;
+        storage::sync_dir(staging)?;
+        Ok(applied)
+    }
+
+    /// Il file `vault` letto dal disco è quello aperto o salvato da noi: lo stesso nonce del
+    /// contenuto, altrimenti `ModifiedOnDisk`; poi la stessa intestazione, la lunghezza giusta,
+    /// il contenuto autentico con la nostra chiave dati e la stessa generazione, altrimenti
+    /// `Corrupted`.
+    fn check_own_vault_file(&self, file: &[u8]) -> Result<(), VaultError> {
+        let nonce = file.get(CONTENT_NONCE_OFFSET..CONTENT_NONCE_OFFSET + crypto::NONCE_LEN);
+        if nonce != Some(&self.header.content_nonce[..]) {
+            return Err(VaultError::ModifiedOnDisk);
+        }
+        let header = Header::parse(file).map_err(|_| VaultError::Corrupted)?;
+        if header != self.header || file.len() as u64 != HEADER_LEN as u64 + header.content_len {
+            return Err(VaultError::Corrupted);
+        }
+        let payload = decrypt_content(file, &header, &self.dek)?;
+        if payload.generation != self.payload.generation {
+            return Err(VaultError::Corrupted);
+        }
+        Ok(())
+    }
+
+    /// Vero se il disco ha applicato i permessi privati della cassaforte: 0700 alla cartella
+    /// e 0600 a `vault`. Falso su exFAT e FAT32, dove chi usa il computer con un altro account
+    /// può vedere e cancellare i file, che restano cifrati (design della beta, §4.9). Su
+    /// Windows è sempre vero. Non è mai un errore: se i permessi non si leggono, è falso.
+    #[must_use]
+    pub fn permissions_applied(&self) -> bool {
+        storage::has_mode(&self.dir, 0o700)
+            && storage::has_mode(&self.dir.join(storage::VAULT_FILE), 0o600)
     }
 
     /// Chiude la cassaforte: azzera chiave dati, chiavi degli allegati e contenuto,

@@ -46,6 +46,10 @@ pub enum VaultError {
     TooLarge,
     /// Il generatore casuale del sistema operativo non ha risposto.
     Rng,
+    /// Ci sono modifiche non ancora scritte: la copia deve essere la versione su disco.
+    UnsavedChanges,
+    /// La copia andrebbe dentro la cartella della cassaforte.
+    CopyInsideVault,
 }
 
 impl fmt::Display for VaultError {
@@ -87,6 +91,10 @@ impl fmt::Display for VaultError {
             ),
             Self::TooLarge => f.write_str("i dati sono troppo grandi per la cassaforte"),
             Self::Rng => f.write_str("il generatore di numeri casuali del sistema non ha risposto"),
+            Self::UnsavedChanges => {
+                f.write_str("ci sono modifiche non ancora salvate: salvale prima di fare una copia")
+            }
+            Self::CopyInsideVault => f.write_str("la copia non può stare dentro la cassaforte"),
         }
     }
 }

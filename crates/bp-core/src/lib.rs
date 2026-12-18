@@ -47,7 +47,9 @@ pub use password_rules::{
     MAX_PASSWORD_CHARS, MIN_PASSWORD_CHARS, PasswordRuleError, check_password_rules,
 };
 pub use secret::{Password, SecretBytes};
-pub use vault::{AttachmentId, AttachmentInfo, SaveOutcome, UnlockedVault, create, unlock};
+pub use vault::{
+    AttachmentId, AttachmentInfo, CopyReport, SaveOutcome, UnlockedVault, create, unlock,
+};
 
 /// Versione del formato `.bpvault` scritta da questa build.
 pub const VAULT_FORMAT_VERSION: u16 = format::FORMAT_VERSION;

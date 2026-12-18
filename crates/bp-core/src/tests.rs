@@ -2081,3 +2081,8 @@ fn orphan_count_non_conta_i_rimossi_in_attesa() {
     assert!(bpatt(&t.vault(), b).exists());
     assert_eq!(v.orphan_count(), Ok(1));
 }
+
+// ====================================== copia di sicurezza (design della beta, §4.3 e §4.9)
+
+#[path = "copy_tests.rs"]
+mod copia;

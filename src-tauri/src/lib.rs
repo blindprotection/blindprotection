@@ -85,6 +85,7 @@ pub fn run() {
             commands::vault_unlock,
             commands::vault_accept_older,
             commands::vault_lock,
+            commands::vault_save_copy,
             commands::entry_list,
             commands::entry_get,
             commands::entry_add,
